@@ -250,14 +250,13 @@ def message(config, events, dashboard_url=None, portfolio_url=None):
                       'Latest session: '+format_nok(session.get('change_nok'),signed=True)+' ('+format_pct(session.get('change_pct'))+') on '+str(session.get('date') or 'unavailable')+'.',
                       'Available cash: '+format_nok(figures.get('cash_nok'))+' ('+format_pct(figures.get('cash_pct'))+')',
                       'Latest completed close: '+str(close_date)+'.',
-                      'A fresh quote is needed before placing an order.',
-                      '', 'Portfolio risk: '+str(summary.get('risk') or 'Risk data unavailable.')])
+                      'A fresh quote is needed before placing an order.'])
         attention = summary.get('holdings_attention') or []
         lines.extend(['', 'Holdings needing attention:'])
-        lines.extend([str(item) for item in attention[:5]] if attention else ['No holdings currently need attention.'])
+        lines.extend([weekly_item(item) for item in attention[:5]] if attention else ['No holdings currently need attention.'])
         candidates = summary.get('candidates') or []
         lines.extend(['', 'Noteworthy candidates:'])
-        lines.extend([str(item) for item in candidates[:5]] if candidates else ['No current candidates are ready for review.'])
+        lines.extend([weekly_item(item) for item in candidates[:5]] if candidates else ['No current candidates are ready for review.'])
         if not attention and not candidates:
             lines.extend(['', 'No new holding or candidate changes were detected.'])
         lines.extend(['', 'Data freshness: '+str(summary.get('data_status') or 'Freshness could not be confirmed.')])
@@ -329,7 +328,7 @@ def weekly_html(summary, payload, dashboard_url=None, portfolio_url=None):
                 '<div style="font-size:12px;line-height:1.45;color:#abb5c6;margin-top:4px">'+esc(detail)+'</div></td>')
 
     def items(title, values, empty):
-        body = ''.join('<tr><td style="padding:10px 0;border-bottom:1px solid #30394b;font-size:14px;line-height:1.5;color:#e5e8ef">'+esc(value)+'</td></tr>' for value in values)
+        body = ''.join('<tr><td style="padding:10px 0;border-bottom:1px solid #30394b;font-size:14px;line-height:1.5;color:#e5e8ef">'+esc(weekly_item(value))+'</td></tr>' for value in values)
         if not body:
             body = '<tr><td style="padding:10px 0;color:#abb5c6;font-size:14px">'+esc(empty)+'</td></tr>'
         return ('<h2 style="font-size:12px;letter-spacing:.1em;color:#abb5c6;margin:26px 0 6px">'+esc(title).upper()+
@@ -348,7 +347,6 @@ def weekly_html(summary, payload, dashboard_url=None, portfolio_url=None):
     slot = esc(payload['slot'])
     title = ('Late weekly catch-up' if payload.get('late') else 'Weekly portfolio review')
     close_date = esc(summary.get('last_close_date') or 'Unavailable')
-    risk = esc(summary.get('risk') or 'Risk data unavailable.')
     status = esc(summary.get('data_status') or 'Freshness could not be confirmed.')
     links = ''
     if dashboard_url:
@@ -364,7 +362,6 @@ def weekly_html(summary, payload, dashboard_url=None, portfolio_url=None):
             '<p style="font-size:14px;color:#abb5c6;line-height:1.5;margin:18px 0 16px">Your portfolio at a glance, with the holdings and research that may need a closer look.</p>'
             '<table role="presentation" width="100%" cellspacing="6" cellpadding="0"><tr>'+metric('Portfolio value',format_nok(value),value_detail)+metric('Last 7 days',format_nok(week_change,signed=True),format_pct(week_pct)+' investment performance',week_tone)+'</tr>'
             '<tr>'+metric('Latest session',format_nok(session_change,signed=True),format_pct(session_pct)+' · '+str(session.get('date') or 'date unavailable'),session_tone)+metric('Available cash',format_nok(figures.get('cash_nok')),cash_detail)+'</tr></table>'
-            '<div style="margin:18px 0;padding:14px 16px;background:#232f49;border-left:3px solid #a4bdff;border-radius:4px;font-size:14px;line-height:1.5;color:#e5e8ef"><strong>Risk context</strong><br>'+risk+'</div>'
             '<div style="font-size:12px;color:#abb5c6">Latest completed close: <strong style="color:#e5e8ef">'+close_date+'</strong></div>'+
             '<p style="font-size:12px;color:#abb5c6;margin:8px 0 0">A fresh quote is needed before placing an order.</p>'+
             items('Holdings to review',attention,'No holdings currently need attention.')+
@@ -374,6 +371,10 @@ def weekly_html(summary, payload, dashboard_url=None, portfolio_url=None):
             '<div style="margin-top:24px">'+links+'</div>'
             '<p style="font-size:12px;line-height:1.5;color:#abb5c6;border-top:1px solid #30394b;padding-top:16px;margin-top:24px">For research and review only. Closing prices may be stale. Check current quotes, portfolio limits and the latest plan before placing an order.</p>'
             '</td></tr></table></td></tr></table></body></html>')
+
+
+def weekly_item(value):
+    return str(value).replace(' — ', ' · ')
 
 
 def format_nok(value,signed=False):

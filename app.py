@@ -850,25 +850,8 @@ def email_plan():
                  'No stale or missing tracked quote data.')
     if account_figures.get('coverage'):
         data_status+=' Account figures: '+'; '.join(account_figures['coverage'])
-    warnings=risk.get('risk_warnings',[])
-    measures=[]
-    for label,key in (('annualized historical volatility','volatility_pct'),('daily 95% VaR','var95_pct')):
-        value=risk.get(key)
-        if isinstance(value,(int,float)) and not isinstance(value,bool) and math.isfinite(value):
-            measures.append(label+' '+str(round(value,1))+'%')
-    if warnings:
-        warning_text='; '.join(str(w['label'])+' '+str(round(w['loss_pct'],1))+'% loss' for w in warnings[:3])
-        risk_text=(('Historical risk: '+', '.join(measures)+'. ' if measures else 'Historical risk available. ')
-                   if risk.get('status')=='available' else 'Historical risk unavailable; valuation scenarios show: ')+warning_text
-    elif risk.get('status')=='available':
-        risk_text=(('Historical risk: '+', '.join(measures)+'. ' if measures else 'Historical risk is available. ')+
-                   'No calculated warnings at the '+str(risk.get('risk_warning_pct',20))+'% warning level.')
-    elif risk.get('status')=='cash_only':
-        risk_text='Cash only; no invested portfolio risk is currently calculated.'
-    else:
-        risk_text='Historical risk unavailable'+(': '+', '.join(risk.get('missing',[])[:3]) if risk.get('missing') else '.')
     summary={'last_close_date':last_close_date,'holdings_attention':holdings_attention[:5],
-             'candidates':candidates,'risk':risk_text,'account_figures':account_figures,
+             'candidates':candidates,'account_figures':account_figures,
              'data_status':data_status}
     return {**(report or {}),'review_alerts':alerts,'long_term_symbols':long_term_symbols,
             'risk_review_complete':risk.get('status') in ('available','cash_only'),

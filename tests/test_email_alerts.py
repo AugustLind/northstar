@@ -129,8 +129,7 @@ class EmailPlanTests(unittest.TestCase):
         self.assertIn('Long-term designation',result['review_alerts'][2]['detail'])
         self.assertEqual(result['weekly_summary']['last_close_date'],
                          datetime.fromtimestamp(NOW-86400,timezone.utc).astimezone(ZoneInfo('Europe/Oslo')).date().isoformat())
-        self.assertIn('Historical 95% daily VaR',result['weekly_summary']['risk'])
-        self.assertIn('annualized historical volatility 12.3%',result['weekly_summary']['risk'])
+        self.assertIn('Historical 95% daily VaR',result['review_alerts'][1]['title'])
         self.assertEqual(len(result['weekly_summary']['holdings_attention']),5)
         self.assertIn('A.OL: issuer notice',result['weekly_summary']['holdings_attention'][0])
         self.assertIn('https://issuer.example/notice',result['weekly_summary']['holdings_attention'][0])
@@ -241,7 +240,7 @@ class DeliveryTests(unittest.TestCase):
     def test_weekly_summary_sends_without_changes_and_marks_late_catchup(self):
         self.report.update(recommendation_changes=[],weekly_summary={
             'last_close_date':'2027-01-14','holdings_attention':[],'candidates':[],
-            'risk':'Risk view unavailable.','account_figures':{
+            'account_figures':{
                 'portfolio_value_nok':1248600,'portfolio_value_asof':NOW,
                 'last_7_days':{'change_nok':8420,'change_pct':0.68,'date':'2027-01-17'},
                 'latest_session':{'change_nok':1120,'change_pct':0.09,'date':'2027-01-15'},
@@ -265,6 +264,9 @@ class DeliveryTests(unittest.TestCase):
         self.assertIn('NOK +8 420',html_body.get_content())
         self.assertIn('NOK +1 120',html_body.get_content())
         self.assertIn('NOK 82 000',html_body.get_content())
+        self.assertNotIn('Risk context',html_body.get_content())
+        self.assertNotIn(' — ',content)
+        self.assertNotIn('Portfolio risk:',content)
         self.worker.tick(sunday+7200)
         self.assertEqual(self.send.call_count,1)
 
@@ -287,8 +289,8 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(self.send.call_count,2)
         self.assertIn('late weekly catch-up',self.send.call_args.args[1]['Subject'].lower())
         content=plain_content(self.send.call_args.args[1])
-        self.assertIn('A.OL — review sell signal.',content)
-        self.assertIn('B.OL — 2027-01-14 close',content)
+        self.assertIn('A.OL · review sell signal.',content)
+        self.assertIn('B.OL · 2027-01-14 close',content)
         self.assertIn('Stale or missing: B.OL quote stale.',content)
 
     def test_delayed_weekly_retry_refreshes_summary_and_late_label(self):
