@@ -76,6 +76,24 @@ class TradePlanTests(unittest.TestCase):
                     self.assertEqual((switch['sell_shares'], switch['buy_shares']), (7, 1))
                     self.assertEqual(switch['switch_cash_nok'], 595)
 
+    def test_funded_switch_is_estimated_without_ledger_reconciliation(self):
+        account=snapshot(10)
+        account['ledger_reconciled']=False
+        account['positions'][0]['above']=100
+        p=profile(cash_nok=0,max_sector_pct=50,review_sell_pct=70,buy_fee_nok=5,
+                  sell_fee_nok=0,max_buy_fee_pct=5,sectors={'A.OL':'Energy','B.OL':'Energy'})
+        account['portfolio_preferences']=p
+        cards=[card(),{**card('A.OL',2,'Consider taking profits'),'review_price':100}]
+        report={'generated':NOW,'policy_version':tp.policy.VERSION,'cards':cards}
+        review=self.plan(account,cards,p)
+
+        preview=tp.candidate_plan(account,report,review_plan=review)
+        switch=preview['funded_switch']
+
+        self.assertEqual(switch['status'],'feasible')
+        self.assertTrue(switch['estimated'])
+        self.assertEqual((switch['sell_shares'],switch['buy_shares']),(7,1))
+
     def test_switch_respects_saved_reserve_with_hypothetical_cash(self):
         account = snapshot(10)
         account['positions'][0]['above'] = 100

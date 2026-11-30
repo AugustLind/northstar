@@ -280,6 +280,8 @@ setImmediate(async()=>{
  assert.strictEqual(nodes['#buyCandidatesRecovery'].dataset.action,'portfolio');
  vm.runInContext("renderBuyCandidates({buy_candidates:[],buy_candidates_stale:false,buy_candidate_warnings:[]})",context);
  assert(nodes['#buyCandidatesStatus'].textContent.includes('No eligible buying candidates'));
+ vm.runInContext("renderFundedSwitch({status:'feasible',estimated:true,sell_symbol:'A.OL',sell_shares:1,buy_symbol:'B.OL',buy_shares:2,sell_fee_nok:3,buy_fee_nok:4,keep_cash_nok:500,switch_cash_nok:400,keep_cash_pct:50,switch_cash_pct:40,reserve_pct:10,companies:[],sectors:[]})",context);
+ assert(nodes['#switchStatus'].textContent.includes('Holdings and cash are not reconciled'));
  assert.strictEqual(nodes['#buyCandidatesRecovery'].dataset.action,'research');
  const originalFetch=context.fetch;
  context.fetch=async()=>{throw new Error('offline');};

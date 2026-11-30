@@ -389,7 +389,10 @@ function renderFundedSwitch(comparison) {
     return;
   }
   status.textContent =
-    'This ranked purchase uses proceeds from an existing sell review. Amounts are estimates before tax.';
+    'This ranked purchase uses proceeds from an existing sell review. Amounts are estimates before tax.' +
+    (comparison.estimated
+      ? ' Holdings and cash are not reconciled; verify them with your broker before acting.'
+      : '');
   const pct = (value) => value.toFixed(1) + '%';
   const weightRows = (rows, label) =>
     rows.map((r) => [r.name + ' ' + label, pct(r.keep_pct), pct(r.switch_pct)]);
