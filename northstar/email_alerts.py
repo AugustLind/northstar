@@ -1,5 +1,6 @@
 """Private SMTP delivery of confirmed share-plan changes, with a persistent outbox."""
 import hashlib
+import html
 import json
 import logging
 import math
@@ -237,18 +238,25 @@ def message(config, events, dashboard_url=None, portfolio_url=None):
                       'Northstar: '+str(len(events))+' portfolio review update(s)')
     if weekly:
         summary = weekly_payload.get('summary', {})
+        figures=summary.get('account_figures') or {}
+        week=figures.get('last_7_days') or {}
+        session=figures.get('latest_session') or {}
         lines = [('Late weekly catch-up for Sunday '+weekly_payload['slot']+' (Europe/Oslo).' if weekly_payload.get('late')
                   else 'Weekly investor summary for Sunday '+weekly_payload['slot']+' (Europe/Oslo).'), '']
         close_date = summary.get('last_close_date') or 'unavailable'
-        lines.extend(['Last available close at summary refresh: '+str(close_date)+'.',
-                      'A fresh quote is needed before placing an order.',
-                      'Portfolio risk: '+str(summary.get('risk') or 'Risk data unavailable.')])
+        lines.extend(['PORTFOLIO SNAPSHOT',
+                      'Portfolio value: '+format_nok(figures.get('portfolio_value_nok')),
+                      'Last 7 days: '+format_nok(week.get('change_nok'),signed=True)+' ('+format_pct(week.get('change_pct'))+')',
+                      'Latest session: '+format_nok(session.get('change_nok'),signed=True)+' ('+format_pct(session.get('change_pct'))+') on '+str(session.get('date') or 'unavailable')+'.',
+                      'Available cash: '+format_nok(figures.get('cash_nok'))+' ('+format_pct(figures.get('cash_pct'))+')',
+                      'Latest completed close: '+str(close_date)+'.',
+                      'A fresh quote is needed before placing an order.'])
         attention = summary.get('holdings_attention') or []
         lines.extend(['', 'Holdings needing attention:'])
-        lines.extend(['- '+str(item) for item in attention[:5]] if attention else ['No holdings currently need attention.'])
+        lines.extend([weekly_item(item) for item in attention[:5]] if attention else ['No holdings currently need attention.'])
         candidates = summary.get('candidates') or []
         lines.extend(['', 'Noteworthy candidates:'])
-        lines.extend(['- '+str(item) for item in candidates[:5]] if candidates else ['No current candidates are ready for review.'])
+        lines.extend([weekly_item(item) for item in candidates[:5]] if candidates else ['No current candidates are ready for review.'])
         if not attention and not candidates:
             lines.extend(['', 'No new holding or candidate changes were detected.'])
         lines.extend(['', 'Data freshness: '+str(summary.get('data_status') or 'Freshness could not be confirmed.')])
@@ -258,6 +266,7 @@ def message(config, events, dashboard_url=None, portfolio_url=None):
             lines.append('Portfolio: '+portfolio_url)
         lines.extend(['', 'This summary is for review only. Prices are closing references and may be stale; verify a fresh quote and the current plan before any order.'])
         msg.set_content('\n'.join(lines))
+        msg.add_alternative(weekly_html(summary, weekly_payload, dashboard_url, portfolio_url), subtype='html')
         return msg
     opening=('Northstar email delivery is working.' if test else
              'Your share-count plan has changed and new review alerts are available.' if has_reviews and has_plan_changes else
@@ -300,6 +309,87 @@ def message(config, events, dashboard_url=None, portfolio_url=None):
                  'Pause email alerts in the Daily overview.')
     msg.set_content('\n'.join(lines))
     return msg
+
+
+def weekly_html(summary, payload, dashboard_url=None, portfolio_url=None):
+    """Render the weekly review with Northstar's dark portfolio palette."""
+    esc = lambda value: html.escape(str(value), quote=True)
+    attention = (summary.get('holdings_attention') or [])[:5]
+    candidates = (summary.get('candidates') or [])[:5]
+    figures = summary.get('account_figures') or {}
+    week = figures.get('last_7_days') or {}
+    session = figures.get('latest_session') or {}
+
+    def metric(label, value, detail, positive=None):
+        tone='#abb5c6' if positive is None else '#71d6b9' if positive else '#fa9fa7'
+        return ('<td width="50%" style="width:50%;padding:14px;background:#171d29;border:1px solid #30394b;border-radius:8px;vertical-align:top">'
+                '<div style="font-size:11px;letter-spacing:.08em;color:#abb5c6">'+esc(label).upper()+'</div>'
+                '<div style="font-size:22px;line-height:1.3;font-weight:700;color:'+tone+';margin-top:7px">'+esc(value)+'</div>'
+                '<div style="font-size:12px;line-height:1.45;color:#abb5c6;margin-top:4px">'+esc(detail)+'</div></td>')
+
+    def items(title, values, empty):
+        body = ''.join('<tr><td style="padding:10px 0;border-bottom:1px solid #30394b;font-size:14px;line-height:1.5;color:#e5e8ef">'+esc(weekly_item(value))+'</td></tr>' for value in values)
+        if not body:
+            body = '<tr><td style="padding:10px 0;color:#abb5c6;font-size:14px">'+esc(empty)+'</td></tr>'
+        return ('<h2 style="font-size:12px;letter-spacing:.1em;color:#abb5c6;margin:26px 0 6px">'+esc(title).upper()+
+                '</h2><table role="presentation" width="100%" cellspacing="0" cellpadding="0">'+body+'</table>')
+
+    value=figures.get('portfolio_value_nok')
+    value_detail='At latest available quotes'
+    value_asof=figures.get('portfolio_value_asof')
+    if isinstance(value_asof,(int,float)) and not isinstance(value_asof,bool) and math.isfinite(value_asof):
+        value_detail+=' · as of '+datetime.fromtimestamp(value_asof,OSLO).date().isoformat()
+    week_change=week.get('change_nok');week_pct=week.get('change_pct')
+    session_change=session.get('change_nok');session_pct=session.get('change_pct')
+    week_tone=week_change>=0 if isinstance(week_change,(int,float)) and not isinstance(week_change,bool) else None
+    session_tone=session_change>=0 if isinstance(session_change,(int,float)) and not isinstance(session_change,bool) else None
+    cash_detail=format_pct(figures.get('cash_pct'))+' of portfolio value' if figures.get('cash_pct') is not None else 'Reconcile cash to confirm available balance'
+    slot = esc(payload['slot'])
+    title = ('Late weekly catch-up' if payload.get('late') else 'Weekly portfolio review')
+    close_date = esc(summary.get('last_close_date') or 'Unavailable')
+    status = esc(summary.get('data_status') or 'Freshness could not be confirmed.')
+    links = ''
+    if dashboard_url:
+        links += '<a href="'+esc(dashboard_url)+'" style="display:inline-block;padding:12px 16px;background:#a4bdff;color:#080a0f;text-decoration:none;border-radius:6px;font-weight:700">Open Northstar review</a>'
+    if portfolio_url:
+        links += '<a href="'+esc(portfolio_url)+'" style="display:inline-block;padding:12px 16px;margin-left:8px;background:#232f49;color:#a4bdff;text-decoration:none;border:1px solid #30394b;border-radius:6px;font-weight:700">Portfolio</a>'
+    return ('<!doctype html><html><body style="margin:0;background:#080a0f;font-family:Arial,Helvetica,sans-serif;color:#e5e8ef">'
+            '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#080a0f"><tr><td align="center" style="padding:24px 12px">'
+            '<table role="presentation" width="600" cellspacing="0" cellpadding="0" style="max-width:600px;width:100%;background:#10131b;border:1px solid #30394b;border-radius:10px"><tr><td style="padding:28px 30px 24px">'
+            '<div style="font-size:11px;letter-spacing:.12em;font-weight:700;color:#abb5c6">NORTHSTAR&nbsp;&nbsp; / &nbsp;&nbsp;WEEKLY</div>'
+            '<h1 style="font-size:25px;margin:12px 0 4px;color:#e5e8ef">'+title+'</h1>'
+            '<div style="font-size:13px;color:#abb5c6">Sunday '+slot+' · Europe/Oslo</div>'
+            '<p style="font-size:14px;color:#abb5c6;line-height:1.5;margin:18px 0 16px">Your portfolio at a glance, with the holdings and research that may need a closer look.</p>'
+            '<table role="presentation" width="100%" cellspacing="6" cellpadding="0"><tr>'+metric('Portfolio value',format_nok(value),value_detail)+metric('Last 7 days',format_nok(week_change,signed=True),format_pct(week_pct)+' investment performance',week_tone)+'</tr>'
+            '<tr>'+metric('Latest session',format_nok(session_change,signed=True),format_pct(session_pct)+' · '+str(session.get('date') or 'date unavailable'),session_tone)+metric('Available cash',format_nok(figures.get('cash_nok')),cash_detail)+'</tr></table>'
+            '<div style="font-size:12px;color:#abb5c6">Latest completed close: <strong style="color:#e5e8ef">'+close_date+'</strong></div>'+
+            '<p style="font-size:12px;color:#abb5c6;margin:8px 0 0">A fresh quote is needed before placing an order.</p>'+
+            items('Holdings to review',attention,'No holdings currently need attention.')+
+            items('Research candidates',candidates,'No current candidates are ready for review.')+
+            '<h2 style="font-size:12px;letter-spacing:.1em;color:#abb5c6;margin:26px 0 8px">DATA STATUS</h2>'
+            '<p style="font-size:13px;line-height:1.5;color:#abb5c6;margin:0">'+status+'</p>'
+            '<div style="margin-top:24px">'+links+'</div>'
+            '<p style="font-size:12px;line-height:1.5;color:#abb5c6;border-top:1px solid #30394b;padding-top:16px;margin-top:24px">For research and review only. Closing prices may be stale. Check current quotes, portfolio limits and the latest plan before placing an order.</p>'
+            '</td></tr></table></td></tr></table></body></html>')
+
+
+def weekly_item(value):
+    return str(value).replace(' — ', ' · ')
+
+
+def format_nok(value,signed=False):
+    if not isinstance(value,(int,float)) or isinstance(value,bool) or not math.isfinite(value):
+        return 'Unavailable'
+    rounded=round(value)
+    sign='−' if rounded<0 else '+' if signed and rounded>0 else ''
+    return 'NOK '+sign+format(abs(rounded),',').replace(',',' ')
+
+
+def format_pct(value):
+    if not isinstance(value,(int,float)) or isinstance(value,bool) or not math.isfinite(value):
+        return 'Unavailable'
+    sign='−' if value<0 else '+' if value>0 else ''
+    return sign+f'{abs(value):.2f}%'
 
 
 def deliver(config, msg):

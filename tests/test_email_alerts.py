@@ -23,7 +23,47 @@ def environment(**changes):
             'NORTHSTAR_PAGES_ORIGIN': 'https://owner.github.io', **changes}
 
 
+def plain_content(message):
+    body=message.get_body(preferencelist=('plain',))
+    return body.get_content() if body else message.get_content()
+
+
 class EmailPlanTests(unittest.TestCase):
+    def test_weekly_account_figures_use_only_reconciled_periods(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(app,'DB',Path(directory)/'portfolio.db'), \
+             patch.object(app,'read_meta',return_value={'cutoff_date':'2026-01-01'}), \
+             patch.object(app.account_performance,'current_summary',return_value={
+                 'current_status':'available','current_value_nok':1248600,'current_asof':NOW,
+                 'current_coverage':[]}), \
+             patch.object(app.account_performance,'portfolio_performance',return_value=(
+                 {'date':'2027-01-15','change_nok':1120,'change_pct':0.09,'coverage':[]},
+                 {'date':'2027-01-17','change_nok':8420,'change_pct':0.68,'coverage':[]})):
+            snapshot={'manual_portfolio_preferences':{'cash_nok':82000},'ledger_reconciled':True}
+            figures=app.weekly_account_figures(snapshot,NOW)
+            self.assertEqual(figures['portfolio_value_nok'],1248600)
+            self.assertEqual(figures['latest_session']['date'],'2027-01-15')
+            self.assertEqual(figures['last_7_days']['change_nok'],8420)
+            self.assertEqual(figures['cash_nok'],82000)
+            self.assertAlmostEqual(figures['cash_pct'],82000/1248600*100)
+
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(app,'DB',Path(directory)/'portfolio.db'), \
+             patch.object(app,'read_meta',return_value=None), \
+             patch.object(app.account_performance,'current_summary',return_value={
+                 'current_status':'unavailable','current_value_nok':None,
+                 'current_coverage':['Quote stale']}), \
+             patch.object(app.account_performance,'portfolio_performance',return_value=(
+                 {'date':'2027-01-15','change_nok':1120,'change_pct':0.09,'coverage':['Ledger not reconciled']},
+                 {'date':'2027-01-17','change_nok':8420,'change_pct':0.68,'coverage':['Ledger not reconciled']})):
+            figures=app.weekly_account_figures({
+                'manual_portfolio_preferences':{'cash_nok':82000},'ledger_reconciled':False},NOW)
+            self.assertIsNone(figures['portfolio_value_nok'])
+            self.assertIsNone(figures['latest_session']['change_nok'])
+            self.assertIsNone(figures['last_7_days']['change_pct'])
+            self.assertIsNone(figures['cash_nok'])
+            self.assertIn('Ledger not reconciled',figures['coverage'])
+
     def test_weekly_candidates_use_current_promoted_recommendations_with_reasons(self):
         fresh=card('B.OL')
         fresh['reasons']=['All four trend conditions and liquidity filters pass.']
@@ -89,8 +129,7 @@ class EmailPlanTests(unittest.TestCase):
         self.assertIn('Long-term designation',result['review_alerts'][2]['detail'])
         self.assertEqual(result['weekly_summary']['last_close_date'],
                          datetime.fromtimestamp(NOW-86400,timezone.utc).astimezone(ZoneInfo('Europe/Oslo')).date().isoformat())
-        self.assertIn('Historical 95% daily VaR',result['weekly_summary']['risk'])
-        self.assertIn('annualized historical volatility 12.3%',result['weekly_summary']['risk'])
+        self.assertIn('Historical 95% daily VaR',result['review_alerts'][1]['title'])
         self.assertEqual(len(result['weekly_summary']['holdings_attention']),5)
         self.assertIn('A.OL: issuer notice',result['weekly_summary']['holdings_attention'][0])
         self.assertIn('https://issuer.example/notice',result['weekly_summary']['holdings_attention'][0])
@@ -201,19 +240,33 @@ class DeliveryTests(unittest.TestCase):
     def test_weekly_summary_sends_without_changes_and_marks_late_catchup(self):
         self.report.update(recommendation_changes=[],weekly_summary={
             'last_close_date':'2027-01-14','holdings_attention':[],'candidates':[],
-            'risk':'Risk view unavailable.','data_status':'No stale or missing tracked quote data.'})
+            'account_figures':{
+                'portfolio_value_nok':1248600,'portfolio_value_asof':NOW,
+                'last_7_days':{'change_nok':8420,'change_pct':0.68,'date':'2027-01-17'},
+                'latest_session':{'change_nok':1120,'change_pct':0.09,'date':'2027-01-15'},
+                'cash_nok':82000,'cash_pct':6.57},
+            'data_status':'No stale or missing tracked quote data.'})
         sunday=datetime(2027,1,17,10,tzinfo=ZoneInfo('Europe/Oslo')).timestamp()
         self.worker.tick(sunday+3600)
         self.assertEqual(self.send.call_count,1)
         message=self.send.call_args.args[1]
         self.assertIn('late weekly catch-up',message['Subject'].lower())
-        content=message.get_content()
-        self.assertIn('Last available close at summary refresh: 2027-01-14.',content)
+        content=plain_content(message)
+        self.assertIn('Latest completed close: 2027-01-14.',content)
         self.assertIn('A fresh quote is needed before placing an order.',content)
         self.assertIn('No holdings currently need attention.',content)
         self.assertIn('No new holding or candidate changes were detected.',content)
         self.assertIn('Recommendations: https://owner.github.io/northstar/#recommendations',content)
         self.assertIn('Portfolio: https://owner.github.io/northstar/#portfolio',content)
+        html_body=message.get_body(preferencelist=('html',))
+        self.assertIsNotNone(html_body)
+        self.assertIn('NOK 1 248 600',html_body.get_content())
+        self.assertIn('NOK +8 420',html_body.get_content())
+        self.assertIn('NOK +1 120',html_body.get_content())
+        self.assertIn('NOK 82 000',html_body.get_content())
+        self.assertNotIn('Risk context',html_body.get_content())
+        self.assertNotIn(' — ',content)
+        self.assertNotIn('Portfolio risk:',content)
         self.worker.tick(sunday+7200)
         self.assertEqual(self.send.call_count,1)
 
@@ -235,9 +288,9 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(sum(row['status']=='cancelled' for row in weekly),1)
         self.assertEqual(self.send.call_count,2)
         self.assertIn('late weekly catch-up',self.send.call_args.args[1]['Subject'].lower())
-        content=self.send.call_args.args[1].get_content()
-        self.assertIn('A.OL — review sell signal.',content)
-        self.assertIn('B.OL — 2027-01-14 close',content)
+        content=plain_content(self.send.call_args.args[1])
+        self.assertIn('A.OL · review sell signal.',content)
+        self.assertIn('B.OL · 2027-01-14 close',content)
         self.assertIn('Stale or missing: B.OL quote stale.',content)
 
     def test_delayed_weekly_retry_refreshes_summary_and_late_label(self):
@@ -253,10 +306,11 @@ class DeliveryTests(unittest.TestCase):
         self.new_worker().tick(sunday+86400)
         message=self.send.call_args.args[1]
         self.assertIn('late weekly catch-up',message['Subject'].lower())
-        self.assertNotIn('original candidate',message.get_content())
-        self.assertIn('B.OL quote stale; candidate withheld.',message.get_content())
-        self.assertIn('Last available close at summary refresh: 2027-01-18.',message.get_content())
-        self.assertNotIn('close as of Sunday',message.get_content())
+        content=plain_content(message)
+        self.assertNotIn('original candidate',content)
+        self.assertIn('B.OL quote stale; candidate withheld.',content)
+        self.assertIn('Latest completed close: 2027-01-18.',content)
+        self.assertNotIn('close as of Sunday',content)
         self.assertEqual(len([row for row in self.rows() if row['kind']=='weekly']),1)
         self.new_worker().tick(sunday+86460)
         self.assertEqual(self.send.call_count,2)

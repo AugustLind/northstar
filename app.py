@@ -5,7 +5,7 @@ import re
 import sqlite3
 import time
 import traceback
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import threading
 import os
 import hashlib
@@ -705,6 +705,43 @@ def daily_view():
     return result
 
 
+def weekly_account_figures(snapshot, now):
+    """Build email figures from the same quoted and ledger-checked account data as Portfolio."""
+    local_date=datetime.fromtimestamp(now,timezone.utc).astimezone(ZoneInfo('Europe/Oslo')).date()
+    period_start=(local_date-timedelta(days=7)).isoformat()
+    with connect() as db:
+        transactions.schema(db)
+        events=[json.loads(row['payload']) for row in db.execute(
+            'SELECT payload FROM ledger_events WHERE date>? ORDER BY date,uid',(period_start,))]
+    baseline=read_meta('ledger_state')
+    current=account_performance.current_summary(snapshot,now,events)
+    today,week=account_performance.portfolio_performance(snapshot,baseline,events,now)
+
+    def usable(value):
+        return value if isinstance(value,(int,float)) and not isinstance(value,bool) and math.isfinite(value) else None
+
+    def measured(period):
+        coverage=period.get('coverage') or []
+        if coverage:
+            return {'change_nok':None,'change_pct':None,'date':period.get('date'),
+                    'coverage':coverage[:4]}
+        return {'change_nok':usable(period.get('change_nok')),
+                'change_pct':usable(period.get('change_pct')),'date':period.get('date'),
+                'coverage':[]}
+
+    cash=(usable(snapshot.get('manual_portfolio_preferences',{}).get('cash_nok'))
+          if snapshot.get('ledger_reconciled') is True else None)
+    value=(usable(current.get('current_value_nok'))
+           if current.get('current_status')=='available' else None)
+    coverage=list(dict.fromkeys((current.get('current_coverage') or [])+
+                                (today.get('coverage') or [])+(week.get('coverage') or [])))
+    return {'portfolio_value_nok':value,
+            'portfolio_value_asof':current.get('current_asof'),
+            'last_7_days':measured(week),'latest_session':measured(today),
+            'cash_nok':cash,'cash_pct':cash/value*100 if cash is not None and value else None,
+            'coverage':coverage[:6]}
+
+
 def email_plan():
     now=time.time()
     snapshot=state(True)
@@ -749,6 +786,7 @@ def email_plan():
                  and math.isfinite(point['close']) and point['close']>0]
     # Today's daily provider bar can still be trading. Use an earlier dated bar.
     last_close_date=max((date for date in close_dates if date and date<today),default=None)
+    account_figures=weekly_account_figures(snapshot,now)
     stale=[]
     for position in snapshot['positions']:
         if position['shares']<=0:continue
@@ -808,27 +846,13 @@ def email_plan():
             reasons=' '.join(card.get('reasons',[])[:2]) or 'Passes the shared technical entry screen.'
             candidates.append(str(card['symbol'])+' — '+quote_date+' quote reference. '+reasons[:500])
     candidates=candidates[:5]
-    warnings=risk.get('risk_warnings',[])
-    measures=[]
-    for label,key in (('annualized historical volatility','volatility_pct'),('daily 95% VaR','var95_pct')):
-        value=risk.get(key)
-        if isinstance(value,(int,float)) and not isinstance(value,bool) and math.isfinite(value):
-            measures.append(label+' '+str(round(value,1))+'%')
-    if warnings:
-        warning_text='; '.join(str(w['label'])+' '+str(round(w['loss_pct'],1))+'% loss' for w in warnings[:3])
-        risk_text=(('Historical risk: '+', '.join(measures)+'. ' if measures else 'Historical risk available. ')
-                   if risk.get('status')=='available' else 'Historical risk unavailable; valuation scenarios show: ')+warning_text
-    elif risk.get('status')=='available':
-        risk_text=(('Historical risk: '+', '.join(measures)+'. ' if measures else 'Historical risk is available. ')+
-                   'No calculated warnings at the '+str(risk.get('risk_warning_pct',20))+'% warning level.')
-    elif risk.get('status')=='cash_only':
-        risk_text='Cash only; no invested portfolio risk is currently calculated.'
-    else:
-        risk_text='Historical risk unavailable'+(': '+', '.join(risk.get('missing',[])[:3]) if risk.get('missing') else '.')
+    data_status=('Stale or missing: '+ '; '.join(stale[:6])+'.' if stale else
+                 'No stale or missing tracked quote data.')
+    if account_figures.get('coverage'):
+        data_status+=' Account figures: '+'; '.join(account_figures['coverage'])
     summary={'last_close_date':last_close_date,'holdings_attention':holdings_attention[:5],
-             'candidates':candidates,'risk':risk_text,
-             'data_status':('Stale or missing: '+ '; '.join(stale[:6])+'.' if stale else
-                            'No stale or missing tracked quote data.')}
+             'candidates':candidates,'account_figures':account_figures,
+             'data_status':data_status}
     return {**(report or {}),'review_alerts':alerts,'long_term_symbols':long_term_symbols,
             'risk_review_complete':risk.get('status') in ('available','cash_only'),
             'weekly_summary':summary},plan
