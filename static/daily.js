@@ -214,7 +214,7 @@ function renderDaily(v) {
           );
         })
         .join('')
-    : '<p>No actionable review is currently generated. This is based on the successfully loaded review rules and available evidence; it is not a recommendation to buy or hold.</p>';
+    : '';
   const blocker = actionableReviews.find(
     (r) =>
       r.kind === 'data' &&
@@ -222,32 +222,14 @@ function renderDaily(v) {
         r.title === 'Review research coverage' ||
         /^Refresh .* before sizing trades|^Refresh the market report/.test(r.title))
   );
-  const blockerAction = !blocker
-    ? 'portfolio'
-    : blocker.title === 'Check announcement coverage'
-    ? 'announcements'
-    : blocker.title === 'Refresh the market report' || blocker.title === 'Review research coverage'
-    ? 'research'
-    : 'freshness';
   $('#portfolioReviewEntry').innerHTML =
     '<p>' +
     (blocker
-      ? 'Resolve the current data blocker before relying on portfolio sizing or account results.'
+      ? 'Use the matching review card below to address this data issue.'
       : actionableReviews.length
-      ? 'Review the prioritized items and their linked evidence. Each prompt has a specific evidence type.'
+      ? 'Review the cards below for evidence and specific actions.'
       : 'No actionable reviews are available after a successful load. Check coverage above before relying on this quiet state.') +
-    '</p>' +
-    (blocker || actionableReviews.length
-      ? '<button type="button" data-review-action="' + blockerAction + '">' +
-    (blockerAction === 'announcements'
-      ? 'Check announcement coverage'
-      : blockerAction === 'research'
-      ? 'Review research status'
-      : blockerAction === 'freshness'
-      ? 'Refresh market data'
-      : 'Review portfolio') +
-    '</button>'
-      : '');
+    '</p>';
   $('#dailyChanges').innerHTML = v.changes.length
     ? '<div class="tablewrap"><table><thead><tr><th>Stock</th><th>Change</th><th>Direction / shares</th></tr></thead><tbody>' +
       v.changes

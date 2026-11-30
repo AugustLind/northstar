@@ -260,7 +260,8 @@ setImmediate(async()=>{
  nodes['#portfolio'].hidden=false;
  assert(nodes['#dailyTop'].innerHTML.includes('Review &lt;untrusted&gt;'));
  assert(nodes['#dailyTop'].innerHTML.includes('data-review-action="holding"'));
- assert(nodes['#portfolioReviewEntry'].innerHTML.includes('Review portfolio'));
+ assert(nodes['#portfolioReviewEntry'].innerHTML.includes('Review the cards below'));
+ assert(!nodes['#portfolioReviewEntry'].innerHTML.includes('data-review-action'));
  assert(!nodes['#dailyTop'].innerHTML.includes('javascript:'));
  const candidate=(i)=>({symbol:'CAND'+i+'.OL',name:'Candidate <'+i+'>',rank:i,rank_eligible:true,action:'Consider buying',reasons:['Fits Energy limits <safe>']});
  for(let count=0;count<=3;count++){
@@ -296,19 +297,19 @@ setImmediate(async()=>{
  assert(nodes['#emailStatus'].textContent.includes('paused'));
  assert(nodes['#testEmail'].disabled);
  vm.runInContext('renderDaily('+JSON.stringify({...dailyFixture,top3:[],reviews:[]})+')',context);
- assert(nodes['#dailyTop'].innerHTML.includes('No actionable review'));
+ assert.strictEqual(nodes['#dailyTop'].innerHTML,'');
  assert(nodes['#portfolioReviewEntry'].innerHTML.includes('No actionable reviews'));
  assert(!nodes['#portfolioReviewEntry'].innerHTML.includes('data-review-action'));
  const missingReview={id:'missing',kind:'data',title:'Refresh SYNTH.OL before sizing trades',detail:'Valuation is incomplete.'};
  vm.runInContext('renderDaily('+JSON.stringify({...dailyFixture,top3:[missingReview],reviews:[missingReview]})+')',context);
- assert(nodes['#portfolioReviewEntry'].innerHTML.includes('Refresh market data'));
+ assert(nodes['#dailyTop'].innerHTML.includes('Refresh market data'));
  const staleReview={id:'stale',kind:'data',title:'Refresh the market report',detail:'Evidence is stale.'};
  vm.runInContext('renderDaily('+JSON.stringify({...dailyFixture,top3:[staleReview],reviews:[staleReview]})+')',context);
- assert(nodes['#portfolioReviewEntry'].innerHTML.includes('Review research status'));
+ assert(nodes['#dailyTop'].innerHTML.includes('Review research status'));
  const researchCoverageReview={id:'research-coverage',kind:'data',title:'Review research coverage',detail:'260 of 290 stocks analysed.'};
  vm.runInContext('renderDaily('+JSON.stringify({...dailyFixture,top3:[researchCoverageReview],reviews:[researchCoverageReview]})+')',context);
  assert(nodes['#dailyTop'].innerHTML.includes('260 of 290 stocks analysed'));
- assert(nodes['#portfolioReviewEntry'].innerHTML.includes('Review research status'));
+ assert(nodes['#dailyTop'].innerHTML.includes('Review research coverage'));
  const ledgerReview={id:'ledger',kind:'ledger',title:'Reconcile holdings and cash',detail:'Verify ledger.'};
  vm.runInContext('renderDaily('+JSON.stringify({...dailyFixture,top3:[ledgerReview],reviews:[ledgerReview]})+')',context);
  assert(!nodes['#dailyTop'].innerHTML.includes('Reconcile holdings and cash'));
