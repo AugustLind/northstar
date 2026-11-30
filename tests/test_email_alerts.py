@@ -23,6 +23,11 @@ def environment(**changes):
             'NORTHSTAR_PAGES_ORIGIN': 'https://owner.github.io', **changes}
 
 
+def plain_content(message):
+    body=message.get_body(preferencelist=('plain',))
+    return body.get_content() if body else message.get_content()
+
+
 class EmailPlanTests(unittest.TestCase):
     def test_weekly_candidates_use_current_promoted_recommendations_with_reasons(self):
         fresh=card('B.OL')
@@ -201,19 +206,24 @@ class DeliveryTests(unittest.TestCase):
     def test_weekly_summary_sends_without_changes_and_marks_late_catchup(self):
         self.report.update(recommendation_changes=[],weekly_summary={
             'last_close_date':'2027-01-14','holdings_attention':[],'candidates':[],
-            'risk':'Risk view unavailable.','data_status':'No stale or missing tracked quote data.'})
+            'risk':'Risk view unavailable.','risk_metrics':{'volatility_pct':12.3,'var95_pct':2.4},
+            'data_status':'No stale or missing tracked quote data.'})
         sunday=datetime(2027,1,17,10,tzinfo=ZoneInfo('Europe/Oslo')).timestamp()
         self.worker.tick(sunday+3600)
         self.assertEqual(self.send.call_count,1)
         message=self.send.call_args.args[1]
         self.assertIn('late weekly catch-up',message['Subject'].lower())
-        content=message.get_content()
+        content=plain_content(message)
         self.assertIn('Last available close at summary refresh: 2027-01-14.',content)
         self.assertIn('A fresh quote is needed before placing an order.',content)
         self.assertIn('No holdings currently need attention.',content)
         self.assertIn('No new holding or candidate changes were detected.',content)
         self.assertIn('Recommendations: https://owner.github.io/northstar/#recommendations',content)
         self.assertIn('Portfolio: https://owner.github.io/northstar/#portfolio',content)
+        html_body=message.get_body(preferencelist=('html',))
+        self.assertIsNotNone(html_body)
+        self.assertIn('12.3%',html_body.get_content())
+        self.assertIn('2.4%',html_body.get_content())
         self.worker.tick(sunday+7200)
         self.assertEqual(self.send.call_count,1)
 
@@ -235,7 +245,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(sum(row['status']=='cancelled' for row in weekly),1)
         self.assertEqual(self.send.call_count,2)
         self.assertIn('late weekly catch-up',self.send.call_args.args[1]['Subject'].lower())
-        content=self.send.call_args.args[1].get_content()
+        content=plain_content(self.send.call_args.args[1])
         self.assertIn('A.OL — review sell signal.',content)
         self.assertIn('B.OL — 2027-01-14 close',content)
         self.assertIn('Stale or missing: B.OL quote stale.',content)
@@ -253,10 +263,11 @@ class DeliveryTests(unittest.TestCase):
         self.new_worker().tick(sunday+86400)
         message=self.send.call_args.args[1]
         self.assertIn('late weekly catch-up',message['Subject'].lower())
-        self.assertNotIn('original candidate',message.get_content())
-        self.assertIn('B.OL quote stale; candidate withheld.',message.get_content())
-        self.assertIn('Last available close at summary refresh: 2027-01-18.',message.get_content())
-        self.assertNotIn('close as of Sunday',message.get_content())
+        content=plain_content(message)
+        self.assertNotIn('original candidate',content)
+        self.assertIn('B.OL quote stale; candidate withheld.',content)
+        self.assertIn('Last available close at summary refresh: 2027-01-18.',content)
+        self.assertNotIn('close as of Sunday',content)
         self.assertEqual(len([row for row in self.rows() if row['kind']=='weekly']),1)
         self.new_worker().tick(sunday+86460)
         self.assertEqual(self.send.call_count,2)

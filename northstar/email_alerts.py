@@ -254,9 +254,9 @@ def message(config, events, dashboard_url=None, portfolio_url=None):
             lines.extend(['', 'No new holding or candidate changes were detected.'])
         lines.extend(['', 'Data freshness: '+str(summary.get('data_status') or 'Freshness could not be confirmed.')])
         if dashboard_url:
-            lines.extend(['', 'Review priorities and candidates: '+dashboard_url])
+            lines.extend(['', 'Recommendations: '+dashboard_url])
         if portfolio_url:
-            lines.append('Portfolio value and performance: '+portfolio_url)
+            lines.append('Portfolio: '+portfolio_url)
         lines.extend(['', 'This summary is for review only. Prices are closing references and may be stale; verify a fresh quote and the current plan before any order.'])
         msg.set_content('\n'.join(lines))
         msg.add_alternative(weekly_html(summary, weekly_payload, dashboard_url, portfolio_url), subtype='html')
