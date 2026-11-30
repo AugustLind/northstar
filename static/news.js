@@ -147,7 +147,7 @@ async function loadPortfolioAnnouncements() {
     const items = results.flatMap(({ symbol, news }) => (news.items || []).map((item) => ({ ...item, symbol })));
     items.sort((a, b) => (b.published || 0) - (a.published || 0));
     $('#portfolioNewsStatus').textContent = 'Official NewsWeb issuer notices for your current holdings. Coverage depends on available issuer data.';
-    $('#portfolioNewsItems').innerHTML = items.slice(0, 30).map((item) => noticeCard(item)).join('') ||
+    $('#portfolioNewsItems').innerHTML = items.slice(0, 3).map((item) => noticeCard(item)).join('') ||
       '<p>No matching notices were found in the covered feed. This does not mean no announcements were issued.</p>';
   } catch (error) {
     if (token === portfolioNewsRequest) $('#portfolioNewsStatus').textContent = error.message;

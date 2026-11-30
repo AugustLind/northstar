@@ -316,7 +316,8 @@ def portfolio_performance(snapshot, baseline, events, now):
         coverage = result['coverage']
         opening = prior.isoformat()
         since_prior = sorted((e for e in events if e['date'] > opening), key=event_order)
-        reconciled = (baseline and baseline['cutoff_date'] <= opening)
+        reconciled = (baseline and baseline.get('cutoff_date')
+                      and baseline['cutoff_date'] <= opening)
         if not reconciled:
             coverage.append('Account performance needs a verified or reconstructed opening before the period.')
         try:

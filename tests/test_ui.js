@@ -2,6 +2,7 @@
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const nodes={};
 const strategyLabHtml=fs.readFileSync('static/index.html','utf8');
+assert(!strategyLabHtml.includes('id="weekTitle"'));
 for(const disclosure of ['experimental decision rules','fixed 20-position monthly baseline','including poor results','explicit investor promotion applies a position count to primary','cannot establish point-in-time or delisted-stock performance'])assert(strategyLabHtml.includes(disclosure));
 function element(){return {textContent:'',innerHTML:'',value:'',disabled:false,hidden:false,dataset:{},elements:{},classList:{toggle(){}},attributes:{},setAttribute(k,v){this.attributes[k]=v;},removeAttribute(k){delete this.attributes[k];},addEventListener(){},click(){if(this.onclick)this.onclick();},showModal(){},close(){},reset(){}};}
 const form=element();for(const name of ['universe','interval_minutes','model','min_turnover_nok','llm_enabled'])form.elements[name]=element();nodes['#researchSettings']=form;
@@ -360,7 +361,7 @@ setImmediate(async()=>{
  const currentHistory=[{date:'2026-11-19',value_nok:4200},{date:'2026-11-20',value_nok:4417.82}];
  const proxyPlots=[];
  context.plotWorkspaceChart=(container,options)=>{
-   if(container===nodes['#todayChart']||container===nodes['#weekChart'])proxyPlots.push({container,options});
+   if(container===nodes['#todayChart'])proxyPlots.push({container,options});
    return originalPlot(container,options);
  };
  context.fetch=async()=>({ok:true,json:async()=>({...accountPerformanceFixture,
@@ -368,8 +369,6 @@ setImmediate(async()=>{
    last_7_days:{...weekFixture,curve:[]}})});
  await vm.runInContext('loadOverviewAccount()',context);
  assert(proxyPlots.some(({container,options})=>container===nodes['#todayChart']&&
-   options.title==='Current holdings value (historical prices)'&&options.points.length===2));
- assert(proxyPlots.some(({container,options})=>container===nodes['#weekChart']&&
    options.title==='Current holdings value (historical prices)'&&options.points.length===2));
  context.plotWorkspaceChart=originalPlot;
  context.fetch=async()=>({ok:true,json:async()=>({...accountPerformanceFixture,today:todayFixture,last_7_days:weekFixture})});
@@ -381,18 +380,20 @@ setImmediate(async()=>{
  assert(nodes['#overviewMove'].textContent.endsWith(' · 1.00%'));
  assert(nodes['#overviewMoveMeta'].textContent.includes('Last completed session ' + todayFixture.date));
  assert(todayMetrics.includes('Investment performance'));
+ assert(todayMetrics.includes('7-day change'));
+ assert(todayMetrics.includes('<strong class="positive">'));
+ const negativePerformance=vm.runInContext("portfolioPeriodTiles({change_nok:-1,change_pct:-1,net_external_nok:0},'test')",context);
+ assert(negativePerformance.includes('<strong class="negative">'));
+ assert(todayStatus.textContent.includes(weekFixture.window_start));
+ assert(todayStatus.textContent.includes('Prior closes carried on ' + weekFixture.closed_dates[0]));
  assert(nodes['#todayChart'].textContent.includes('Chart unavailable'));
- const weekChart=nodes['#weekChart'].innerHTML;
- assert(nodes['#weekChart'].textContent.includes('Chart unavailable'));
  context.fetch=async()=>{throw Error('fixture disconnected');};
  await vm.runInContext('loadOverviewAccount()',context);
  assert(todayStatus.textContent.includes(todayFixture.date),'Retained figures must keep their session date.');
  assert(todayStatus.textContent.includes('Refresh failed'));
+ assert(todayStatus.textContent.includes(weekFixture.window_start));
  assert.strictEqual(nodes['#todayMetrics'].innerHTML,todayMetrics);
  assert.strictEqual(nodes['#todayChart'].innerHTML,todayChart);
- assert(nodes['#weekStatus'].textContent.includes('Refresh failed'));
- assert(nodes['#weekStatus'].textContent.includes(weekFixture.window_start));
- assert.strictEqual(nodes['#weekChart'].innerHTML,weekChart);
  context.fetch=async()=>({ok:true,json:async()=>({...accountPerformanceFixture,today:{...todayFixture,date:'2026-11-23',live:true}})});
  await vm.runInContext('loadOverviewAccount()',context);
  assert(todayStatus.textContent.includes('2026-11-23'));
