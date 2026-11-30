@@ -4,6 +4,19 @@ let fitView = null,
   fitLoading = 0;
 const fitPercent = (v) => (v == null ? 'Unavailable' : v.toFixed(1) + '%');
 const fitMoney = (v) => (v == null ? 'Unavailable' : money(v));
+function renderPortfolioValue(portfolio) {
+  if (!portfolio) return;
+  $('#portfolioTotalValue').textContent = fitMoney(portfolio.total_nok);
+  $('#portfolioCashValue').textContent = fitMoney(portfolio.cash_nok);
+  $('#portfolioStocksValue').textContent = fitMoney(
+    portfolio.complete ? portfolio.priced_holdings_nok : null
+  );
+  $('#portfolioValueStatus').textContent = portfolio.complete
+    ? 'Total value = liquid money + currently priced stocks.'
+    : 'Some holdings or exchange rates need current prices before the total can be calculated.';
+  if (document.activeElement !== $('#portfolioCashInput'))
+    $('#portfolioCashInput').value = portfolio.cash_nok;
+}
 async function loadPortfolioFit() {
   const token = ++fitLoading;
   try {
@@ -26,14 +39,7 @@ function renderPortfolioFit(v) {
     (v.report_stale ? ' · stale; no candidate cleared.' : '');
   $('#fitTotal').textContent = fitMoney(p.total_nok);
   $('#fitCash').textContent = fitMoney(p.cash_nok);
-  $('#portfolioTotalValue').textContent = fitMoney(p.total_nok);
-  $('#portfolioCashValue').textContent = fitMoney(p.cash_nok);
-  $('#portfolioStocksValue').textContent = fitMoney(p.complete ? p.priced_holdings_nok : null);
-  $('#portfolioValueStatus').textContent = p.complete
-    ? 'Total value = liquid money + currently priced stocks.'
-    : 'Some holdings or exchange rates need current prices before the total can be calculated.';
-  if (document.activeElement !== $('#portfolioCashInput'))
-    $('#portfolioCashInput').value = p.cash_nok;
+  renderPortfolioValue(p);
   $('#fitCashShare').textContent = fitPercent(p.cash_pct) + ' of tracked total';
   $('#fitCandidateCount').textContent = v.candidates.filter((c) => c.buy_candidate).length;
   $('#fitWarnings').innerHTML = p.warnings

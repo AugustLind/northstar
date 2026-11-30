@@ -37,6 +37,8 @@ function updateHoldingAdvice(assessments) {
 
 function render() {
   const { positions, quotes } = state;
+  if (typeof renderPortfolioValue === 'function')
+    renderPortfolioValue(state.portfolio_context);
   if (typeof loadPortfolioAnnouncements === 'function') loadPortfolioAnnouncements();
   const alerts = [],
     assessments = [];
