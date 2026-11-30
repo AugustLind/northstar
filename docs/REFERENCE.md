@@ -244,15 +244,16 @@ allocation and transaction reconciliation.
 Legacy hashes such as `#fit`, `#activity` and `#announcements` still open the
 appropriate workspace and expand their section.
 
-Overview leads with a NOK valuation of recorded cash and held assets using fresh
-provider quotes, with the reporting date and quote timestamp shown. It is a quote
-valuation, not a live broker balance. A stale or incomplete holding withholds the
-total. Same-session movement shows held-asset price change and the percentage of the
-prior account value; it is withheld when a same-day ledger event has unknown intraday
-timing. Deposits and withdrawals never count as investment return. Ledger-derived
-investment gain/loss is shown only when reconciled account history has complete
-comparable valuations, and its dates end at the last completed priced day. Open
-Portfolio for the detailed curve, coverage and reconciliation workflow.
+Overview leads with a NOK valuation of recorded cash and held assets using the latest
+stored provider quotes, with the reporting date and quote timestamp shown. It is a quote
+valuation, not a live broker balance. The latest stored quote remains visible when a
+refresh has not produced a newer value, with its timestamp shown. Session movement uses
+the latest stored session prices and is withheld when a same-day ledger event has unknown
+intraday timing. Account return includes recorded deposits and withdrawals. When verified
+opening history is unavailable, the overview estimates a start from the oldest shared
+stored price date and reconstructs opening holdings and cash from current records and
+recorded transactions. Such a result is marked estimated; missing earlier activity can
+affect it. Dates end at the last completed priced day.
 
 Research retains the existing five-component ranking and entry/exit policy.
 Additional diagnostics do **not** alter rankings, share quantities or email rules.
@@ -434,12 +435,15 @@ state means SMTP accepted the message; inbox delivery cannot be established from
 
 Portfolio distinguishes **Account performance** from the existing current-weight
 historical proxy. Account P&L uses opening holdings, imported dated events, actual
-net broker cash and dated prices. The proxy remains a hypothetical daily rebalanced
-portfolio and is never substituted when account data is incomplete.
+net broker cash and dated prices. If no verified opening exists, the overview can
+estimate an opening from the oldest shared stored price date and recorded transactions.
+The proxy remains a hypothetical daily rebalanced portfolio and is never substituted.
 
-- The ledger must reconcile to current quantities and manually tracked NOK cash,
-  including any broker-cash mismatch check. Unknown transfers, missing trades,
-  unsupported cash currencies or a conflicting opening snapshot block account returns.
+- A verified opening plus recorded events provides the strongest result. The overview
+  does not require manual reconciliation: it estimates an opening from current holdings,
+  cash and recorded events when a verified opening is absent or no longer matches.
+  Unknown transfers, missing trades, unsupported currencies or unrecorded activity can
+  make that estimate incomplete.
 - New verified openings save quantities and weighted-average cost bases, plus an
   append-only opening checkpoint. Existing openings can reconstruct quantities by
   reversing accepted post-cutoff events from reconciled current holdings. They cannot

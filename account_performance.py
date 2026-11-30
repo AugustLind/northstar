@@ -39,36 +39,39 @@ def current_summary(snapshot,now,events=()):
     if not held and cash==0:
         cover('Add holdings or record account cash to show a current value.')
         return result
-    fx=quotes.get('NOK=X');total=cash;asofs=[];change=0.;change_base=cash;valuation_valid=True
+    fx=quotes.get('NOK=X');total=cash;asofs=[];session_dates=[];change=0.;change_base=cash;valuation_valid=True
     today=dt.datetime.fromtimestamp(now,ZoneInfo('Europe/Oslo')).date().isoformat()
-    movement_valid=(snapshot.get('ledger_reconciled') is True and
-                    not any(e.get('date')==today for e in events))
+    movement_valid=not any(e.get('date')==today for e in events)
     for p in held:
         symbol=pf.canonical(p['symbol'],p['currency']);q=quotes.get(symbol) or quotes.get(p['symbol'])
-        if not q or not pf.fresh(q,now) or not finite(q.get('price')) or not finite(q.get('asof')):
-            cover(symbol+': refresh for a current quote.');movement_valid=False;valuation_valid=False;continue
+        if not q or not finite(q.get('price')) or q['price']<=0 or not finite(q.get('asof')):
+            cover(symbol+': no stored quote is available.');movement_valid=False;valuation_valid=False;continue
+        if now-q['asof']>=4*86400:cover(symbol+': showing the latest stored quote, which is more than four days old.')
         if q.get('currency')!=p['currency']:
             cover(symbol+': quote currency does not match the recorded holding.');movement_valid=False;valuation_valid=False;continue
         conversion=1.;fxrow=None
         if p['currency']=='USD':
             fxrow=fx
-            if (not fxrow or not pf.fresh(fxrow,now) or not finite(fxrow.get('price')) or not finite(fxrow.get('asof'))
+            if (not fxrow or not finite(fxrow.get('price')) or fxrow['price']<=0 or not finite(fxrow.get('asof'))
                 or fxrow.get('currency')!='NOK'):
-                cover('USD/NOK: refresh for a current NOK conversion rate.');movement_valid=False;valuation_valid=False;continue
+                cover('USD/NOK: no stored NOK conversion rate is available.');movement_valid=False;valuation_valid=False;continue
             conversion=fxrow['price'];asofs.append(fxrow['asof'])
         elif p['currency']!='NOK':
             cover(symbol+': unsupported account currency.');movement_valid=False;valuation_valid=False;continue
         total+=p['shares']*q['price']*conversion;asofs.append(q['asof'])
         qday=dt.datetime.fromtimestamp(q['asof'],ZoneInfo('Europe/Oslo')).date().isoformat()
+        session_dates.append(qday)
         prior=[point for point in q.get('history',[]) if q.get('account_history_version')==1 and
                finite(point.get('account_close')) and point['account_close']>0 and
                dt.datetime.fromtimestamp(point.get('time',0),ZoneInfo('Europe/Oslo')).date().isoformat()<qday]
-        if qday!=today or not prior:
+        if not prior:
             movement_valid=False
         previous_point=max(prior,key=lambda point:point['time']) if prior else None
         previous=previous_point['account_close'] if previous_point else None
         previous_date=(dt.datetime.fromtimestamp(previous_point['time'],ZoneInfo('Europe/Oslo')).date().isoformat()
                        if previous_point else None)
+        if previous_date and any(e.get('date','') > previous_date for e in events):
+            movement_valid=False
         if previous_date and (dt.date.fromisoformat(qday)-dt.date.fromisoformat(previous_date)).days>4:
             movement_valid=False
         if p['currency']=='USD':
@@ -79,7 +82,7 @@ def current_summary(snapshot,now,events=()):
             fxprevious=max(fxprior,key=lambda point:point['time']) if fxprior else None
             fxprevious_date=(dt.datetime.fromtimestamp(fxprevious['time'],ZoneInfo('Europe/Oslo')).date().isoformat()
                              if fxprevious else None)
-            if (fxday!=today or not fxprevious or previous is None or
+            if (not fxprevious or previous is None or
                 (dt.date.fromisoformat(fxday)-dt.date.fromisoformat(fxprevious_date)).days>4):movement_valid=False
             else:
                 priorfx=fxprevious['account_close']
@@ -90,13 +93,11 @@ def current_summary(snapshot,now,events=()):
             change_base+=p['shares']*previous
     result.update(current_value_nok=total if valuation_valid else None,
                   current_asof=min(asofs) if asofs else None,current_status='available' if valuation_valid else 'unavailable',
-                  current_date=today,today_date=today)
+                  current_date=today,today_date=min(session_dates) if session_dates else today)
     if movement_valid and change_base>0:
         result.update(today_change_nok=change,today_change_pct=change/change_base*100)
     else:
-        cover('Today’s movement needs a reconciled ledger, current same-session quotes and nearby prior closes; same-day events lack intraday timing.')
-    if snapshot.get('ledger_reconciled') is not True:
-        cover('Current valuation uses recorded holdings and cash; reconcile them in Portfolio → Activity & cash.')
+        cover('Session movement needs stored prices for the latest session and a nearby prior close; same-day trades lack intraday timing.')
     return result
 
 
@@ -135,12 +136,30 @@ def view(snapshot,baseline,events,now=None,allow_prior_close=False):
          'daily_linked_return_pct':None,'modified_dietz_pct':None,'realized_trade_pnl_nok':None,
          'income_nok':None,'reported_fees_nok':None,'carried_valuations':0,'excluded_later_events':0,'opening_basis':None}
     out.update(current_summary(snapshot,now,events))
+    estimated_opening=False
+    if not baseline or snapshot.get('ledger_reconciled') is not True:
+        # Build an estimate from the oldest date covered for every current holding.
+        # Reverse recorded events from today's holdings/cash to form that opening.
+        quotes=snapshot.get('quotes',{});available=[]
+        held=[p for p in snapshot.get('positions',[]) if p.get('shares',0)>0]
+        symbols=[pf.canonical(p['symbol'],p['currency']) for p in held]
+        if any(p['currency']=='USD' for p in held):symbols.append('NOK=X')
+        for symbol in symbols:
+            q=quotes.get(symbol) or next((quotes.get(p['symbol']) for p in held if pf.canonical(p['symbol'],p['currency'])==symbol),None)
+            dates=[day(point['time']) for point in (q or {}).get('history',[]) if q and q.get('account_history_version')==1 and finite(point.get('account_close')) and point['account_close']>0]
+            if not dates:available=[];break
+            available.append(set(dates))
+        common=set.intersection(*available) if available else set()
+        if common:
+            cutoff=min(common)
+            profile=snapshot.get('manual_portfolio_preferences',{})
+            baseline={'cutoff_date':cutoff,
+                      'opening_cash_nok':profile.get('cash_nok',0)-sum(e.get('net_cash',0) for e in events if e.get('date','')>cutoff)}
+            estimated_opening=True
     def block(reason):
         if reason not in out['coverage']:out['coverage'].append(reason)
     if not baseline:
-        block('Initialize a verified opening holdings/cash snapshot in Activity & cash first.');return out
-    if snapshot.get('ledger_reconciled') is not True:
-        block('Reconcile tracked holdings and cash with the ledger and broker before measuring account returns.');return out
+        block('Account return is unavailable because no shared historical price date is stored.');return out
     cutoff=baseline['cutoff_date'];today=day(now);yesterday=(dt.date.fromisoformat(today)-dt.timedelta(days=1)).isoformat()
     if cutoff>=yesterday:
         block('At least one completed UTC day after the verified opening cutoff is required.');return out
@@ -155,7 +174,7 @@ def view(snapshot,baseline,events,now=None,allow_prior_close=False):
             opening=positions_map(snapshot['positions'])
             for e in reversed(selected):apply_event(opening,e,reverse=True)
             for p in opening.values():p['cost']=None
-            out['opening_basis']='Opening quantities reconstructed backwards from reconciled holdings and imported events. Historical average costs cannot be recovered reliably; realised trade P&L is unavailable.'
+            out['opening_basis']='Opening quantities reconstructed backwards from current records and recorded events. Historical average costs cannot be recovered reliably; realised trade P&L is unavailable.'
         check={s:dict(p) for s,p in opening.items()};cash=baseline['opening_cash_nok']
         for e in selected:apply_event(check,e);cash+=e['net_cash']
         current=positions_map(snapshot['positions'])
@@ -243,10 +262,11 @@ def view(snapshot,baseline,events,now=None,allow_prior_close=False):
     start_value=curve[0]['value_nok'];end_value=curve[-1]['value_nok'];net=sum(v for d,v in flows)
     pnl=end_value-start_value-net;duration=(dt.date.fromisoformat(end)-dt.date.fromisoformat(cutoff)).days
     weighted=start_value+sum((dt.date.fromisoformat(end)-dt.date.fromisoformat(d)).days/duration*v for d,v in flows)
-    out.update(status='estimated' if out['carried_valuations'] else 'available',curve=curve,opening_value_nok=start_value,
+    out.update(status='estimated' if out['carried_valuations'] or estimated_opening else 'available',curve=curve,opening_value_nok=start_value,
         ending_value_nok=end_value,net_contributions_nok=net,investment_pnl_nok=pnl,
         daily_linked_return_pct=(linked-1)*100 if linked_valid else None,modified_dietz_pct=pnl/weighted*100 if weighted>0 and pnl/weighted>=-1 else None,
         realized_trade_pnl_nok=realized if realized_valid and 'opening_positions' in baseline else None)
     if not linked_valid:out['coverage'].append('Daily linking is undefined for zero prior capital or incompatible end-of-day cash-flow timing; NOK P&L remains measurable.')
     if out['carried_valuations']:out['coverage'].append('Prior closes were explicitly allowed (at most four calendar days). Returns are estimates across those valuations.')
+    if estimated_opening:out['coverage'].append('Estimated account return starts at the oldest shared stored price date. Starting holdings and cash are reconstructed from current records and recorded transactions; earlier or unrecorded activity may be missing.')
     return out
