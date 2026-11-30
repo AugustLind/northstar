@@ -248,7 +248,7 @@ or sizing inputs can make the comparison unavailable.
 Legacy hashes such as `#fit`, `#activity` and `#announcements` still open the
 appropriate workspace and expand their section.
 
-Portfolio opens on Today’s performance for the reconciled ledger. The chart compares
+Portfolio opens on Today’s performance for recorded holdings and cash. The chart compares
 the previous Oslo session close with the latest session quotes. Before quotes arrive
 or on scheduled closures it shows the last completed session when priced, with a
 coverage warning for missing open-session quotes. The chart shows the change between
@@ -258,15 +258,16 @@ end-of-day external cash flows. Holding movements use the same share count at bo
 prices and translate USD holdings with dated USD/NOK. Missing prices and splits
 can withhold the comparison.
 
-Overview leads with a NOK valuation of recorded cash and held assets using fresh
-provider quotes, with the reporting date and quote timestamp shown. It is a quote
-valuation, not a live broker balance. A stale or incomplete holding withholds the
-total. Same-session movement shows held-asset price change and the percentage of the
-prior account value; it is withheld when a same-day ledger event has unknown intraday
-timing. Deposits and withdrawals never count as investment return. Ledger-derived
-investment gain/loss is shown only when reconciled account history has complete
-comparable valuations, and its dates end at the last completed priced day. Open
-Portfolio for the detailed curve, coverage and reconciliation workflow.
+Overview leads with a NOK valuation of recorded cash and held assets using the latest
+stored provider quotes, with the reporting date and quote timestamp shown. It is a quote
+valuation, not a live broker balance. The latest stored quote remains visible when a
+refresh has not produced a newer value, with its timestamp shown. Session movement uses
+the latest stored session prices and is withheld when recorded transactions make the
+comparison unreliable. Account return includes recorded deposits and withdrawals. When
+verified opening history is unavailable, the overview estimates a start from the oldest
+shared stored price date and reconstructs opening holdings and cash from current records
+and recorded transactions. Such a result is marked estimated; missing earlier or
+unrecorded activity can affect it. Dates end at the last completed priced day.
 
 Research retains the existing five-component ranking and entry/exit policy.
 Additional diagnostics do **not** alter rankings, share quantities or email rules.
@@ -448,8 +449,9 @@ state means SMTP accepted the message; inbox delivery cannot be established from
 
 Portfolio distinguishes **Account performance** from the existing current-weight
 historical proxy. Account P&L uses opening holdings, imported dated events, actual
-net broker cash and dated prices. The proxy remains a hypothetical daily rebalanced
-portfolio and is never substituted when account data is incomplete.
+net broker cash and dated prices. If no verified opening exists, the overview estimates
+an opening from the oldest shared stored price date and recorded transactions. The proxy
+remains a hypothetical daily rebalanced portfolio and is never substituted.
 
 - **Today’s performance** uses Europe/Oslo reporting dates. During a regular Oslo
   session it compares the latest same-session quotes with the previous scheduled
@@ -470,9 +472,11 @@ portfolio and is never substituted when account data is incomplete.
   from account value. The percentage links daily returns using the same day-end
   cash-flow convention as Today, and holding movements use the same per-share NOK
   basis.
-- The ledger must reconcile to current quantities and manually tracked NOK cash,
-  including any broker-cash mismatch check. Unknown transfers, missing trades,
-  unsupported cash currencies or a conflicting opening snapshot block account returns.
+- A verified opening plus recorded events provides the strongest result. The overview
+  does not require manual reconciliation: it estimates an opening from current holdings,
+  cash and recorded events when a verified opening is absent or no longer matches.
+  Unknown transfers, missing trades, unsupported currencies or unrecorded activity can
+  make that estimate incomplete.
 - New verified openings save quantities and weighted-average cost bases, plus an
   append-only opening checkpoint. Existing openings can reconstruct quantities by
   reversing accepted post-cutoff events from reconciled current holdings. They cannot

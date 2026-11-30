@@ -17,7 +17,7 @@ async function loadOverviewAccount(refreshErrors = []) {
   if (!overviewAccountLoaded)
     $('#overviewAccountStatus').textContent = 'Loading current valuation and ledger performance…';
   try {
-    const value = await api('account-performance?allow_prior_close=0');
+    const value = await api('account-performance?allow_prior_close=1');
     if (token !== overviewAccountRequest) return;
     renderToday(value, refreshErrors);
     renderOverviewChart(value);
@@ -35,14 +35,15 @@ async function loadOverviewAccount(refreshErrors = []) {
     renderOverviewChange('#overviewMove', session.change_nok, session.change_pct);
     $('#overviewMoveMeta').textContent = [
       session.date && (session.live ? 'Session ' : 'Last completed session ') + session.date,
-      session.change_nok == null ? 'Requires reconciled holdings, cash and session prices' : 'External cash flows excluded',
+      session.change_nok == null ? (session.coverage || []).join(' ') : 'External cash flows excluded',
     ].filter(Boolean).join(' · ');
     const verified =
       ['available', 'estimated'].includes(value.status) && value.investment_pnl_nok != null;
     renderOverviewChange('#overviewPnl', verified ? value.investment_pnl_nok : null);
     $('#overviewPnlMeta').textContent = verified
-      ? value.from + ' to ' + value.to + ' · ledger-derived investment P&L'
-      : 'Requires reconciled ledger, comparable valuations and verified opening history.';
+      ? value.from + ' to ' + value.to + ' · ' +
+        (value.status === 'estimated' ? 'estimated account return' : 'account return')
+      : 'Waiting for shared historical prices and recorded account activity.';
     const notices = [...new Set(
       (value.current_coverage || []).concat(session.coverage || [], value.coverage || [], refreshErrors)
     )];

@@ -44,8 +44,8 @@ class AccountPerformanceTests(unittest.TestCase):
 
         result=ap.view(snapshot,None,[],NOW)
 
-        self.assertEqual(result['status'],'unavailable')
-        self.assertEqual(result['curve'],[])
+        self.assertEqual(result['status'],'estimated')
+        self.assertEqual(result['investment_pnl_nok'],4)
         self.assertEqual(result['current_holdings_value_history'],[
             {'date':'2025-01-02','value_nok':120},
             {'date':'2025-01-03','value_nok':124},
@@ -204,9 +204,9 @@ class AccountPerformanceTests(unittest.TestCase):
         self.assertIsNone(ap.current_summary(snapshot,stamp('2025-01-06')+21*3600,
             [event(4,'2025-01-06','buy',-10,1)])['today_change_nok'])
         snapshot['ledger_reconciled']=False
-        self.assertIsNone(ap.current_summary(snapshot,stamp('2025-01-06')+21*3600)['today_change_nok'])
+        self.assertEqual(ap.current_summary(snapshot,stamp('2025-01-06')+21*3600)['today_change_nok'],20)
         snapshot['quotes']['A.OL']['asof']=stamp('2025-01-05')
-        self.assertIsNone(ap.current_summary(snapshot,stamp('2025-01-06')+21*3600)['today_change_nok'])
+        self.assertEqual(ap.current_summary(snapshot,stamp('2025-01-06')+21*3600)['today_change_nok'],20)
         snapshot['quotes']={}
         self.assertIsNone(ap.current_summary(snapshot,stamp('2025-01-06')+21*3600)['current_value_nok'])
 
@@ -300,10 +300,13 @@ class AccountPerformanceTests(unittest.TestCase):
         self.assertEqual(value['carried_valuations'],1)
         self.assertAlmostEqual(value['daily_linked_return_pct'],10)
 
-    def test_unreconciled_or_old_price_basis_cannot_show_a_proxy_return(self):
+    def test_unreconciled_history_is_estimated_but_old_price_basis_is_rejected(self):
         q=quote([('2025-01-01',10),('2025-01-02',11)])
         s,b=setup([],q);s['ledger_reconciled']=False
-        self.assertEqual(ap.view(s,b,[],NOW)['curve'],[])
+        value=ap.view(s,b,[],NOW)
+        self.assertEqual(value['status'],'estimated')
+        self.assertEqual(value['investment_pnl_nok'],10)
+        self.assertTrue(value['curve'])
         s['ledger_reconciled']=True;s['quotes']['A.OL']['currency']='USD'
         self.assertIsNone(ap.view(s,b,[],NOW)['investment_pnl_nok'])
         s['quotes']['A.OL']['currency']='NOK';s['quotes']['A.OL'].pop('account_history_version')
