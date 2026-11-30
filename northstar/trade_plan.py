@@ -257,7 +257,6 @@ def funded_switch(snapshot,report,plan):
     """Compare one reviewed sale and one ranked purchase against keeping the portfolio."""
     profile=snapshot['portfolio_preferences']
     now=plan['generated']
-    sales=[row for row in plan['holdings'] if row['sell_shares']]
     report_ok=policy.current_report(report,now)
     missing=None
     if not report_ok or (report or {}).get('coverage',{}).get('unavailable'):
@@ -267,10 +266,15 @@ def funded_switch(snapshot,report,plan):
 
     # Use the trade-plan clock for both sides of the comparison.
     ctx=pf.context(snapshot,profile,now)
-    if not ctx['complete'] or snapshot.get('ledger_reconciled') is False:
-        return {'status':'unavailable','reason':'Complete portfolio valuation and ledger reconciliation are required.'}
+    if not ctx['complete']:
+        return {'status':'unavailable','reason':'Complete current portfolio valuation is required. Refresh missing holdings quotes.'}
+    # The comparison is a hypothetical scenario using recorded quantities and cash.
+    # Reconciliation still gates executable plan quantities elsewhere.
+    scenario_snapshot={**snapshot,'ledger_reconciled':True}
+    scenario_holdings=sell_scenario(scenario_snapshot,report_cards(report),ctx,profile,report_ok,now)
+    sales=[row for row in scenario_holdings if row['sell_shares']]
     blocked_sales={row['symbol'] for row in sales}
-    for row in plan['holdings']:
+    for row in scenario_holdings:
         if row['sell_shares'] is None and (row['technical_review_reason'] or row['portfolio_review_reasons']):
             missing=row['sizing_blocker']
     if not sales:
@@ -282,7 +286,7 @@ def funded_switch(snapshot,report,plan):
     ranked=policy.recommendations(cards.values(),(report or {}).get('promoted_model'))
     for card in ranked:
         symbol=pf.canonical(card['symbol'])
-        quote,reason,evidence_missing=buy_inputs(card,snapshot,ctx,profile,now,report_ok=report_ok,
+        quote,reason,evidence_missing=buy_inputs(card,scenario_snapshot,ctx,profile,now,report_ok=report_ok,
                                                 blocked_sales=blocked_sales,budget=budget)
         if evidence_missing:
             missing=reason
@@ -291,11 +295,11 @@ def funded_switch(snapshot,report,plan):
         if size_purchase(symbol,quote,ctx,profile,budget):
             continue
         for sale in sales:
-            sale_fee=sale['fee_nok']
+            sale_fee=profile['sell_fee_nok']
             if sale_fee is None:
                 missing='Enter a sell-fee assumption to confirm net sale proceeds.'
                 continue
-            proceeds=sale['net_proceeds_nok']
+            proceeds=sale['gross_proceeds_nok']-sale_fee
             if proceeds<=0:
                 continue
             sold=sale['symbol']
@@ -325,7 +329,8 @@ def funded_switch(snapshot,report,plan):
                 final={row[category]:row['weight_pct'] for row in after[key]}
                 return [{'name':name,'keep_pct':before.get(name,0.),'switch_pct':final.get(name,0.)}
                         for name in names]
-            return {'status':'feasible','sell_symbol':sold,'sell_shares':sale['sell_shares'],
+            return {'status':'feasible','estimated':snapshot.get('ledger_reconciled') is not True,
+                    'sell_symbol':sold,'sell_shares':sale['sell_shares'],
                     'buy_symbol':symbol,'buy_shares':order['buy_shares'],'sell_fee_nok':sale_fee,'buy_fee_nok':order['fee_nok'],
                     'keep_cash_nok':ctx['cash_nok'],'switch_cash_nok':after['cash_nok'],
                     'keep_cash_pct':ctx['cash_pct'],'switch_cash_pct':after['cash_pct'],
