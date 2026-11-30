@@ -94,6 +94,36 @@ class TradePlanTests(unittest.TestCase):
         self.assertTrue(switch['estimated'])
         self.assertEqual((switch['sell_shares'],switch['buy_shares']),(7,1))
 
+    def test_funded_switch_uses_current_cards_when_unrelated_research_is_unavailable(self):
+        account=snapshot(10)
+        account['positions'][0]['above']=100
+        p=profile(cash_nok=0,max_sector_pct=50,review_sell_pct=70,buy_fee_nok=5,
+                  sell_fee_nok=0,max_buy_fee_pct=5,sectors={'A.OL':'Energy','B.OL':'Energy'})
+        account['portfolio_preferences']=p
+        cards=[card(),{**card('A.OL',2,'Consider taking profits'),'review_price':100}]
+        report={'generated':NOW,'policy_version':tp.policy.VERSION,'cards':cards,
+                'coverage':{'requested':20,'analysed':19,'unavailable':1}}
+
+        switch=tp.candidate_plan(account,report,review_plan=self.plan(account,cards,p))['funded_switch']
+
+        self.assertEqual(switch['status'],'feasible')
+        self.assertEqual((switch['sell_shares'],switch['buy_shares']),(7,1))
+
+    def test_funded_switch_still_requires_a_current_report(self):
+        account=snapshot(10)
+        account['positions'][0]['above']=100
+        p=profile(cash_nok=0,max_sector_pct=50,review_sell_pct=70,buy_fee_nok=5,
+                  sell_fee_nok=0,max_buy_fee_pct=5,sectors={'A.OL':'Energy','B.OL':'Energy'})
+        account['portfolio_preferences']=p
+        cards=[card(),{**card('A.OL',2,'Consider taking profits'),'review_price':100}]
+        report={'generated':NOW-2*86400,'policy_version':tp.policy.VERSION,'cards':cards,
+                'coverage':{'unavailable':1}}
+
+        switch=tp.candidate_plan(account,report,review_plan=self.plan(account,cards,p))['funded_switch']
+
+        self.assertEqual(switch['status'],'unavailable')
+        self.assertEqual(switch['reason'],'Current research report is stale or unavailable.')
+
     def test_switch_respects_saved_reserve_with_hypothetical_cash(self):
         account = snapshot(10)
         account['positions'][0]['above'] = 100

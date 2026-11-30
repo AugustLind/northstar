@@ -259,8 +259,8 @@ def funded_switch(snapshot,report,plan):
     now=plan['generated']
     report_ok=policy.current_report(report,now)
     missing=None
-    if not report_ok or (report or {}).get('coverage',{}).get('unavailable'):
-        missing='Current research coverage is incomplete.'
+    if not report_ok:
+        missing='Current research report is stale or unavailable.'
     if not profile['purchase_nok']:
         return {'status':'unavailable','reason':missing} if missing else {'status':'none'}
 
@@ -286,6 +286,8 @@ def funded_switch(snapshot,report,plan):
     ranked=policy.recommendations(cards.values(),(report or {}).get('promoted_model'))
     for card in ranked:
         symbol=pf.canonical(card['symbol'])
+        if not report_ok:
+            continue
         quote,reason,evidence_missing=buy_inputs(card,scenario_snapshot,ctx,profile,now,report_ok=report_ok,
                                                 blocked_sales=blocked_sales,budget=budget)
         if evidence_missing:
