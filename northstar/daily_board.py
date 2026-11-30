@@ -43,7 +43,10 @@ def build(snapshot,report,plan,feed,ledger=None,now=None):
     for symbol in snapshot['portfolio_context']['missing']:
         add('missing:'+symbol,100,'Refresh '+symbol+' before sizing trades','Current portfolio valuation is incomplete.','data',symbol)
     if ledger and not ledger.get('reconciled',True):
-        add('ledger-mismatch',100,'Reconcile holdings and cash' if ledger.get('initialized') else 'Initialize transaction tracking','Verify holdings and cash before using the transaction ledger.','ledger')
+        detail=('Verify holdings and cash to replace estimated performance with a verified ledger return and support transaction-based sizing.'
+                if ledger.get('initialized') else
+                'Initialize a verified opening to replace estimated performance with a ledger return and support transaction-based sizing.')
+        add('ledger-mismatch',100,'Reconcile holdings and cash' if ledger.get('initialized') else 'Initialize transaction tracking',detail,'ledger')
     changes=(report or {}).get('recommendation_changes',[])
     changed={(r['symbol'],r['direction']):r for r in changes}
     for row in plan['holdings']:
