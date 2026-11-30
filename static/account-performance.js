@@ -111,7 +111,8 @@ function portfolioPeriodTiles(period, returnBasis) {
     toolTile(
       'Investment performance',
       signedMoney(period.change_nok) + ' · ' + signedPercent(period.change_pct),
-      returnBasis
+      returnBasis,
+      signedClass(period.change_nok)
     ),
     toolTile(
       'Net external cash flow',
