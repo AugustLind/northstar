@@ -265,15 +265,24 @@ def portfolio_performance(snapshot, baseline, events, now):
         if row['shares'] > 0:
             held_symbols.append(symbol)
 
-    # Allow the initial quote to arrive during the opening publication window.
-    # Once a held security or the benchmark quotes, identify any missing inputs.
-    has_session_quote = any(session_quote(quotes.get(symbol, {}), symbol)
-                            for symbol in [*held_symbols, 'OSEBX.OL'])
+    def current_price_available(symbol):
+        quote=quotes.get(symbol,{})
+        currency=quote.get('currency')
+        if currency not in ('NOK','USD'):
+            return False
+        if currency=='NOK' and completed_session_close(symbol,quote,date,now) is not None:
+            return True
+        if not session_quote(quote,symbol):
+            return False
+        return currency!='USD' or session_quote(quotes.get('NOK=X',{}),'NOK=X')
+
+    # A live account movement needs a current valuation for every holding.
+    # Otherwise report the latest completed session rather than a mixed-date result.
     live = (oslo_session(date) and now >= opening and
-            (not held_symbols or has_session_quote or now >= opening + 15 * 60))
+            (not held_symbols or all(current_price_available(symbol) for symbol in held_symbols)))
     session_date = date if live else previous_oslo_session(date)
     week_start = date - dt.timedelta(days=6)
-    week_end = date if live or not oslo_session(date) else date - dt.timedelta(days=1)
+    week_end = session_date
 
     def quote_day(timestamp):
         return dt.datetime.fromtimestamp(timestamp, OSLO).date()

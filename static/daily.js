@@ -90,6 +90,12 @@ function reviewPresentationFor(review) {
         action: 'research',
         label: 'Review research status',
       };
+    if (review.title === 'Review research coverage')
+      return {
+        category: 'RESEARCH COVERAGE',
+        action: 'research',
+        label: 'Review research coverage',
+      };
     if (/^Refresh .* before sizing trades/.test(review.title))
       return {
         category: 'VALUATION DATA WARNING',
@@ -160,6 +166,8 @@ function renderDaily(v) {
       v.top3.filter((r) => r.kind !== 'ledger')
         .concat(
           actionableReviews.filter((r) =>
+            r.title === 'Check announcement coverage' ||
+            r.title === 'Review research coverage' ||
             /^Refresh .* before sizing trades|^Refresh the market report/.test(r.title)
           )
         )
@@ -210,11 +218,15 @@ function renderDaily(v) {
   const blocker = actionableReviews.find(
     (r) =>
       r.kind === 'data' &&
-      /^Refresh .* before sizing trades|^Refresh the market report/.test(r.title)
+      (r.title === 'Check announcement coverage' ||
+        r.title === 'Review research coverage' ||
+        /^Refresh .* before sizing trades|^Refresh the market report/.test(r.title))
   );
   const blockerAction = !blocker
     ? 'portfolio'
-    : blocker.title === 'Refresh the market report'
+    : blocker.title === 'Check announcement coverage'
+    ? 'announcements'
+    : blocker.title === 'Refresh the market report' || blocker.title === 'Review research coverage'
     ? 'research'
     : 'freshness';
   $('#portfolioReviewEntry').innerHTML =
@@ -224,15 +236,18 @@ function renderDaily(v) {
       : actionableReviews.length
       ? 'Review the prioritized items and their linked evidence. Each prompt has a specific evidence type.'
       : 'No actionable reviews are available after a successful load. Check coverage above before relying on this quiet state.') +
-    '</p><button type="button" data-review-action="' +
-    blockerAction +
-    '">' +
-    (blockerAction === 'research'
+    '</p>' +
+    (blocker || actionableReviews.length
+      ? '<button type="button" data-review-action="' + blockerAction + '">' +
+    (blockerAction === 'announcements'
+      ? 'Check announcement coverage'
+      : blockerAction === 'research'
       ? 'Review research status'
       : blockerAction === 'freshness'
       ? 'Refresh market data'
       : 'Review portfolio') +
-    '</button>';
+    '</button>'
+      : '');
   $('#dailyChanges').innerHTML = v.changes.length
     ? '<div class="tablewrap"><table><thead><tr><th>Stock</th><th>Change</th><th>Direction / shares</th></tr></thead><tbody>' +
       v.changes

@@ -42,6 +42,12 @@ def build(snapshot,report,plan,feed,ledger=None,now=None):
                         'detail':detail,'kind':kind,'review_type':review_type,'symbol':symbol,'url':url,'source_asof':source_asof,'observed':now})
     for symbol in snapshot['portfolio_context']['missing']:
         add('missing:'+symbol,100,'Refresh '+symbol+' before sizing trades','Current portfolio valuation is incomplete.','data',symbol)
+    coverage=(report or {}).get('coverage',{})
+    unavailable=coverage.get('unavailable',0)
+    if unavailable:
+        add('research-coverage',85,'Review research coverage',
+            f"{coverage.get('analysed',0)} of {coverage.get('requested',0)} stocks analysed; {unavailable} could not be analysed and are excluded from rankings.",
+            'data')
     changes=(report or {}).get('recommendation_changes',[])
     changed={(r['symbol'],r['direction']):r for r in changes}
     for row in plan['holdings']:
@@ -62,7 +68,7 @@ def build(snapshot,report,plan,feed,ledger=None,now=None):
         if priority>=3 or (n.get('classification') or {}).get('kind')=='earnings':
             add('notice:'+n['id'],95 if n['symbol'] in held else 75,n['symbol']+': '+n['title'],
                 'New official issuer notice; read the linked source. Headline label is not a trade signal.','announcement',n['symbol'],n['url'],n['published'])
-    if notices.get('status') in ('unavailable','stale','degraded'):
+    if notices.get('status') in ('unavailable','stale','degraded','partial'):
         add('announcement-feed-status',85,'Check announcement coverage','Official notice feed: '+str(notices.get('status'))+'. An empty feed is not evidence that nothing happened.','data')
     for symbol in held:
         record=snapshot.get('fundamentals',{}).get(symbol)

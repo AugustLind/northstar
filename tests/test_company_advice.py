@@ -134,6 +134,19 @@ class AdviceTests(unittest.TestCase):
         stale=daily.build(s,stale_report,stale_plan,{},None,NOW)['holding_assessments'][0]
         self.assertEqual(stale['status'],'stale')
         self.assertEqual(stale['action'],'Hold / monitor')
+
+    def test_daily_board_surfaces_partial_research_and_announcement_coverage(self):
+        s=snapshot(4);p=profile()
+        s.update(portfolio_preferences=p,portfolio_context=pf.context(s,p,NOW),fundamentals={},signal_state={},last_trades={})
+        report={'generated':NOW,'policy_version':tp.policy.VERSION,'cards':[],'top20':[],
+                'coverage':{'analysed':260,'requested':290,'unavailable':30}}
+        plan=tp.build(s,report,p,NOW)
+
+        board=daily.build(s,report,plan,{'fetched':NOW,'partial':True,'items':[]},None,NOW)
+        titles={review['title'] for review in board['reviews']}
+
+        self.assertIn('Review research coverage',titles)
+        self.assertIn('Check announcement coverage',titles)
     def test_same_session_refresh_is_not_confirmation(self):
         report={'cards':[card()]};state=ads.observe(report,{},NOW)
         report['cards'][0]['asof']+=60
