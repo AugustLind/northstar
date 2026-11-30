@@ -1,15 +1,28 @@
 /* Notification permission is requested only by the user's explicit button click. */
 let dailyView = null,
   dailyRequest = 0,
+  dailyLoad = null,
   overviewAccountRequest = 0,
   overviewAccountLoaded = false;
-async function loadOverviewAccount() {
+function renderOverviewChange(selector, amount, percentage = null) {
+  const metric = $(selector);
+  metric.textContent = amount == null
+    ? 'Unavailable'
+    : money(amount) + (percentage == null ? '' : ' · ' + percentage.toFixed(2) + '%');
+  metric.classList.toggle('positive', amount > 0);
+  metric.classList.toggle('negative', amount < 0);
+}
+async function loadOverviewAccount(refreshErrors = []) {
   const token = ++overviewAccountRequest;
   if (!overviewAccountLoaded)
     $('#overviewAccountStatus').textContent = 'Loading current valuation and ledger performance…';
   try {
     const value = await api('account-performance?allow_prior_close=1');
     if (token !== overviewAccountRequest) return;
+    renderToday(value, refreshErrors);
+    renderLast7Days(value.last_7_days, refreshErrors, value.current_holdings_value_history);
+    renderOverviewChart(value);
+    renderAccountValueChart($('#todayChart'), value, true);
     $('#overviewValue').textContent =
       value.current_value_nok == null ? 'Unavailable' : money(value.current_value_nok);
     $('#overviewValueMeta').textContent =
@@ -19,36 +32,47 @@ async function loadOverviewAccount() {
       (value.current_asof
         ? ' · provider prices as of ' + new Date(value.current_asof * 1000).toLocaleString()
         : '');
-    $('#overviewMove').textContent =
-      value.today_change_nok == null
-        ? 'Unavailable'
-        : money(value.today_change_nok) + ' · ' + value.today_change_pct.toFixed(2) + '%';
-    $('#overviewMoveMeta').textContent =
-      value.today_change_nok == null
-        ? 'Session movement needs stored prices for the latest session and a nearby prior close.'
-        : 'Held-asset price change · ' +
-          value.today_date +
-          ' · cash flows excluded';
+    const session = value.today || {};
+    renderOverviewChange('#overviewMove', session.change_nok, session.change_pct);
+    $('#overviewMoveMeta').textContent = [
+      session.date && (session.live ? 'Session ' : 'Last completed session ') + session.date,
+      session.change_nok == null ? (session.coverage || []).join(' ') : 'External cash flows excluded',
+    ].filter(Boolean).join(' · ');
     const verified =
       ['available', 'estimated'].includes(value.status) && value.investment_pnl_nok != null;
-    $('#overviewPnl').textContent = verified ? money(value.investment_pnl_nok) : 'Unavailable';
+    renderOverviewChange('#overviewPnl', verified ? value.investment_pnl_nok : null);
     $('#overviewPnlMeta').textContent = verified
       ? value.from + ' to ' + value.to + ' · ' +
         (value.status === 'estimated' ? 'estimated account return' : 'account return')
       : 'Waiting for shared historical prices and recorded account activity.';
-    const notices = (value.current_coverage || []).concat(value.coverage || []);
+    const notices = [...new Set(
+      (value.current_coverage || []).concat(session.coverage || [], value.coverage || [], refreshErrors)
+    )];
     $('#overviewAccountStatus').textContent = notices.length
       ? notices.join(' ')
       : 'Current valuation uses provider quotes and recorded holdings/cash. Historical results end at the last completed priced date.';
     overviewAccountLoaded = true;
   } catch (error) {
     if (token === overviewAccountRequest) {
+      if (!overviewAccountLoaded) clearWorkspaceChart($('#overviewChart'), 'Account value history unavailable.');
+      showPortfolioRefreshFailure(error, refreshErrors);
       $('#overviewValue').textContent = 'Unavailable';
-      $('#overviewMove').textContent = 'Unavailable';
-      $('#overviewPnl').textContent = 'Unavailable';
-      $('#overviewAccountStatus').textContent = error.message;
+      renderOverviewChange('#overviewMove', null);
+      renderOverviewChange('#overviewPnl', null);
+      $('#overviewAccountStatus').textContent = [error.message, ...refreshErrors].join(' ');
     }
   }
+}
+function resetTradingWorkspace() {
+  dailyRequest++;
+  dailyLoad = null;
+  overviewAccountRequest++;
+  overviewAccountLoaded = false;
+  dailyView = null;
+  selectedCandidate = '';
+  renderCandidatePlan({});
+  resetWorkspaceCharts();
+  $('#holdingMarket').hidden = true;
 }
 function safeDailyLink(url) {
   return typeof officialNoticeUrl === 'function' ? officialNoticeUrl(url) : '';
@@ -125,7 +149,7 @@ function renderDaily(v) {
   dailyView = v;
   if (typeof renderHoldingAssessments === 'function')
     renderHoldingAssessments(v.holding_assessments);
-  renderBuyCandidates(v);
+  renderCandidatePlan(v);
   $('#dailyStatus').textContent =
     'Updated ' +
     new Date(v.generated * 1000).toLocaleString() +
@@ -205,7 +229,7 @@ function renderDaily(v) {
     ? 'research'
     : 'freshness';
   $('#portfolioReviewEntry').innerHTML =
-    '<h2>Needs attention</h2><p>' +
+    '<p>' +
     (blocker
       ? 'Resolve the current data or reconciliation blocker before relying on portfolio sizing or account results.'
       : v.reviews.length
@@ -283,14 +307,25 @@ function renderDaily(v) {
     } catch (e) {}
   }
 }
+let selectedCandidate = '';
+
+function renderCandidatePlan(value) {
+  renderBuyCandidates(value);
+  renderFundedSwitch(value.funded_switch);
+  $('#switchComparison').hidden = false;
+  $('#buyCandidates').removeAttribute('aria-busy');
+}
+
 function renderBuyCandidates(v) {
   const status = $('#buyCandidatesStatus'),
     list = $('#buyCandidates'),
     recovery = $('#buyCandidatesRecovery');
-  const candidates = Array.isArray(v.buy_candidates) ? v.buy_candidates.slice(0, 3) : [];
+  const candidates = Array.isArray(v.top_candidates) ? v.top_candidates.slice(0, 3) : [];
+  const market = $('#candidateMarket');
+  const previousFocus = document.activeElement?.dataset?.candidateStock;
   list.innerHTML = '';
   recovery.hidden = true;
-  if (v.buy_candidates_stale) {
+  if (v.buy_candidates_stale && !candidates.length) {
     status.textContent =
       'Research is stale or unavailable. Current signals are required before showing buying candidates.';
     recovery.textContent = 'Refresh research';
@@ -299,81 +334,136 @@ function renderBuyCandidates(v) {
   } else if (candidates.length) {
     status.textContent =
       candidates.length +
-      ' eligible candidate' +
+      ' ranked stock' +
       (candidates.length === 1 ? '' : 's') +
-      ' from your current portfolio and trade plan.';
+      ' from the latest scored market analysis. Buy eligibility is shown separately.';
+    if (!candidates.some(c => c.symbol === selectedCandidate)) selectedCandidate = candidates[0].symbol;
     list.innerHTML = candidates
       .map(
         (c) =>
-          '<article class="card"><p class="eyebrow">RANK ' +
-          esc(c.rank) +
-          '</p><h3>' +
-          esc(c.name) +
-          ' · ' +
-          esc(c.symbol) +
-          '</h3><p>' +
-          esc(c.portfolio_reason) +
-          '</p><p>' +
-          esc(c.buy_shares) +
-          ' shares · ' +
-          money(c.total_nok) +
-          ' including estimated purchase fee</p><button type="button" data-candidate-stock="' +
-          esc(c.symbol) +
-          '">Review in Research</button></article>'
+
+          '<article><button type="button" data-candidate-stock="' + esc(c.symbol) +
+          '" aria-pressed="' + (c.symbol === selectedCandidate) + '"><span class="candidate-rank" aria-label="Rank ' +
+          esc(c.rank) + '">' + esc(c.rank) + '</span><strong>' + esc(c.name) +
+          '</strong><small>' + esc(c.symbol) + '</small></button><p>' + esc(c.reasons && c.reasons.join(' ') || 'Ranked by measured technical evidence.') +
+          '</p><small>' + esc(c.action || 'No current signal') + (c.rank_eligible ? ' · Buy signal' : ' · Not currently buy eligible') + '</small></article>'
       )
       .join('');
+  } else if (v.buy_candidate_research_incomplete && !candidates.length) {
+    status.textContent = 'Buying candidates unavailable. Some companies lack usable research evidence.';
+    recovery.textContent = 'Refresh research';
+    recovery.dataset.action = 'refresh';
+    recovery.hidden = false;
   } else {
     const warnings = Array.isArray(v.buy_candidate_warnings) ? v.buy_candidate_warnings : [];
     status.textContent = warnings.length
-      ? 'No candidates can be sized with the current portfolio inputs. ' + warnings[0]
+      ? 'Buying candidates unavailable with the current portfolio inputs. ' + warnings[0]
       : 'No eligible buying candidates under the current portfolio settings.';
     recovery.textContent = warnings.length ? 'Review portfolio inputs' : 'Explore Research';
     recovery.dataset.action = warnings.length ? 'portfolio' : 'research';
     recovery.hidden = false;
   }
-}
-async function loadDaily() {
-  const token = ++dailyRequest;
-  loadOverviewAccount();
-  try {
-    const v = await api('daily');
-    if (token === dailyRequest) renderDaily(v);
-  } catch (e) {
-    if (token === dailyRequest) {
-      $('#dailyStatus').textContent = 'Reviews unavailable: ' + e.message;
-      $('#dailyTop').textContent =
-        'Review data is unavailable. Check the connection and try again.';
-      $('#portfolioReviewEntry').textContent =
-        'Needs attention is unavailable until the review request succeeds.';
-      $('#buyCandidates').innerHTML = '';
-      $('#buyCandidatesStatus').textContent = 'Buying candidates could not be loaded. ' + e.message;
-      $('#buyCandidatesRecovery').textContent = 'Retry';
-      $('#buyCandidatesRecovery').dataset.action = 'retry';
-      $('#buyCandidatesRecovery').hidden = false;
-    }
+  if (!candidates.length && v.buy_candidate_watch) {
+    const { symbol, reason } = v.buy_candidate_watch;
+    status.textContent += ' Highest-scoring evaluated option: ' + symbol +
+      '. Does not qualify: ' + reason;
   }
+  if (!candidates.length) selectedCandidate = '';
+  if (previousFocus) {
+    [...list.querySelectorAll('button')].find(button => button.dataset.candidateStock === previousFocus)?.focus();
+  }
+  if (!$('#candidates').hidden) showWorkspaceStock(market, selectedCandidate);
+}
+function renderFundedSwitch(comparison) {
+  const status = $('#switchStatus'),
+    container = $('#switchComparison');
+  container.innerHTML = '';
+  if (!comparison || comparison.status === 'unavailable') {
+    status.textContent =
+      'Comparison unavailable.' + (comparison?.reason ? ' ' + comparison.reason : '');
+    return;
+  }
+  if (comparison.status === 'none') {
+    status.textContent = 'No switch qualifies.';
+    return;
+  }
+  status.textContent =
+    'This ranked purchase uses proceeds from an existing sell review. Amounts are estimates before tax.';
+  const pct = (value) => value.toFixed(1) + '%';
+  const weightRows = (rows, label) =>
+    rows.map((r) => [r.name + ' ' + label, pct(r.keep_pct), pct(r.switch_pct)]);
+  const rows = [
+    [comparison.sell_symbol + ' shares sold', 0, comparison.sell_shares],
+    [comparison.buy_symbol + ' shares bought', 0, comparison.buy_shares],
+    ['Sale fee', money(0), money(comparison.sell_fee_nok)],
+    ['Purchase fee', money(0), money(comparison.buy_fee_nok)],
+    ['Cash after trades', money(comparison.keep_cash_nok), money(comparison.switch_cash_nok)],
+    ...weightRows(comparison.companies, 'company weight'),
+    ...weightRows(comparison.sectors, 'sector weight'),
+  ];
+  container.innerHTML =
+    '<table aria-labelledby="switchTitle"><thead><tr><th scope="col">Measure</th><th scope="col">Keep</th><th scope="col">Switch</th></tr></thead><tbody>' +
+    rows
+      .map(([label, keep, change]) =>
+        `<tr><th scope="row">${esc(label)}</th><td>${esc(keep)}</td><td>${esc(change)}</td></tr>`
+      )
+      .join('') +
+    '</tbody></table>';
+}
+function loadDaily() {
+  const origin = apiBase;
+  const credential = accessKey;
+  const token = ++dailyRequest;
+  if (!$('#daily').hidden || !$('#portfolio').hidden) loadOverviewAccount();
+  const request = (async () => {
+    try {
+      const value = await api('daily', undefined, origin, credential);
+      if (token === dailyRequest) renderDaily(value);
+    } catch (e) {
+      if (token === dailyRequest) {
+        if (typeof updateHoldingAdvice === 'function') updateHoldingAdvice([]);
+        $('#dailyStatus').textContent = 'Reviews unavailable: ' + e.message;
+        $('#dailyTop').textContent =
+          'Review data is unavailable. Check the connection and try again.';
+        $('#portfolioReviewEntry').textContent =
+          'Needs attention is unavailable until the review request succeeds.';
+        renderFundedSwitch();
+        $('#buyCandidates').innerHTML = '';
+        showWorkspaceStock($('#candidateMarket'), '');
+        $('#buyCandidatesStatus').textContent = 'Buying candidates could not be loaded. ' + e.message;
+        $('#buyCandidatesRecovery').textContent = 'Retry';
+        $('#buyCandidatesRecovery').dataset.action = 'retry';
+        $('#buyCandidatesRecovery').hidden = false;
+      }
+    }
+  })();
+  const pendingLoad = request.finally(() => {
+    if (token === dailyRequest) dailyLoad = null;
+  });
+  dailyLoad = pendingLoad;
+  return pendingLoad;
+}
+function loadDailyInBackground() {
+  return dailyLoad || loadDaily();
 }
 $('#refreshDaily').onclick = loadDaily;
-$('#refreshOverviewAccount').onclick = async () => {
-  const button = $('#refreshOverviewAccount');
+async function refreshAccountMarketData(button, status, showFailure) {
+  const label = button.textContent;
   button.disabled = true;
   button.textContent = 'Refreshing market data…';
   try {
     const result = await api('refresh', {});
-    await loadOverviewAccount();
-    if (result.errors && result.errors.length)
-      $('#overviewAccountStatus').textContent = result.errors.join(' ');
+    await Promise.all([loadOverviewAccount(result.errors || []), refreshWorkspaceStockCharts()]);
   } catch (error) {
-    $('#overviewAccountStatus').textContent = error.message;
+    if (showFailure) showFailure(error);
+    else status.textContent = error.message;
   } finally {
     button.disabled = false;
-    button.textContent = 'Refresh account value';
+    button.textContent = label;
   }
-};
-$('#openAccountPerformance').onclick = () => {
-  openWorkspace('accountPerformance');
-};
-$('#openAccountSetup').onclick = () => openWorkspace('activity');
+}
+$('#refreshToday').onclick = (event) =>
+  refreshAccountMarketData(event.currentTarget, $('#todayStatus'), showPortfolioRefreshFailure);
 $('#markAlertsRead').onclick = async () => {
   if (!dailyView) return;
   try {
@@ -455,18 +545,25 @@ $('#dailyTop').onclick = (e) => {
   }
   const symbol = e.target.dataset.dailyStock;
   if (!symbol) return;
-  document.querySelector('[data-tab="recommendations"]').click();
+  openWorkspace('recommendations');
   if (typeof selectStock === 'function') selectStock(symbol, true);
 };
 $('#portfolioReviewEntry').onclick = (e) => {
   const action = e.target.dataset.reviewAction;
   if (action) openReviewAction(action, e.target.dataset.reviewSymbol || '');
 };
-$('#buyCandidates').onclick = (e) => {
-  const symbol = e.target.dataset.candidateStock;
-  if (!symbol) return;
-  document.querySelector('[data-tab="recommendations"]').click();
-  if (typeof selectStock === 'function') selectStock(symbol, true);
+$('#buyCandidates').onclick = event => {
+  const button = event.target.closest('[data-candidate-stock]');
+  if (!button) return;
+  selectedCandidate = button.dataset.candidateStock;
+  for (const other of $('#buyCandidates').querySelectorAll('button')) {
+    other.setAttribute('aria-pressed', other === button);
+  }
+  showWorkspaceStock($('#candidateMarket'), selectedCandidate);
+};
+$('#candidateResearch').onclick = () => {
+  openWorkspace('recommendations');
+  if (selectedCandidate) selectStock(selectedCandidate, true);
 };
 $('#buyCandidatesRecovery').onclick = async (e) => {
   const button = e.currentTarget,
@@ -476,12 +573,11 @@ $('#buyCandidatesRecovery').onclick = async (e) => {
     return;
   }
   if (action === 'portfolio') {
-    document.querySelector('[data-tab="portfolio"]').click();
-    location.hash = '#fit';
+    openWorkspace('fit');
     return;
   }
   if (action === 'research') {
-    document.querySelector('[data-tab="recommendations"]').click();
+    openWorkspace('recommendations');
     return;
   }
   button.disabled = true;
@@ -496,5 +592,5 @@ $('#buyCandidatesRecovery').onclick = async (e) => {
   }
 };
 setInterval(() => {
-  if (apiBase && accessKey) loadDaily();
+  if (apiBase && accessKey) loadDailyInBackground();
 }, 60000);

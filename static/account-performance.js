@@ -25,7 +25,8 @@ function renderAccountPerformance(value) {
     toolTile(
       'Account investment P&L',
       value.investment_pnl_nok == null ? 'Unavailable' : money(value.investment_pnl_nok),
-      'Ending value − opening value − net contributions'
+      'Ending value − opening value − net contributions',
+      signedClass(value.investment_pnl_nok)
     ),
     toolTile(
       'Ending account value',
@@ -40,17 +41,20 @@ function renderAccountPerformance(value) {
     toolTile(
       'Daily-linked return',
       toolNumber(value.daily_linked_return_pct, '%'),
-      'End-of-day cash-flow timing assumption'
+      'End-of-day cash-flow timing assumption',
+      signedClass(value.daily_linked_return_pct)
     ),
     toolTile(
       'Modified Dietz return',
       toolNumber(value.modified_dietz_pct, '%'),
-      'Date-weighted approximation'
+      'Date-weighted approximation',
+      signedClass(value.modified_dietz_pct)
     ),
     toolTile(
       'Realised trade P&L',
       value.realized_trade_pnl_nok == null ? 'Unavailable' : money(value.realized_trade_pnl_nok),
-      'NOK GAV/book basis; gains may predate this period. Not a tax calculation.'
+      'NOK GAV/book basis; gains may predate this period. Not a tax calculation.',
+      signedClass(value.realized_trade_pnl_nok)
     ),
     toolTile(
       'Recorded income',
@@ -95,3 +99,121 @@ function renderAccountPerformance(value) {
 }
 $('#refreshAccountPerformance').onclick = loadAccountPerformance;
 $('#allowPriorClose').onchange = loadAccountPerformance;
+
+function signedMoney(amount) {
+  return amount == null ? 'Unavailable' : (amount > 0 ? '+' : '') + money(amount);
+}
+function signedPercent(amount) {
+  return amount == null ? 'Unavailable' : (amount > 0 ? '+' : '') + amount.toFixed(1) + '%';
+}
+function portfolioPeriodTiles(period, returnBasis) {
+  return [
+    toolTile(
+      'Investment performance',
+      signedMoney(period.change_nok) + ' · ' + signedPercent(period.change_pct),
+      returnBasis
+    ),
+    toolTile(
+      'Net external cash flow',
+      signedMoney(period.net_external_nok),
+      'Deposits less withdrawals'
+    ),
+  ].join('');
+}
+function holdingMovements(holdings) {
+  return holdings?.length
+    ? toolTable(
+        ['Holding', 'Price change per share in NOK', 'Price change %'],
+        holdings.map((row) => [
+          esc(row.symbol),
+          esc(signedMoney(row.change_nok)),
+          signedPercent(row.change_pct),
+        ])
+      )
+    : '';
+}
+
+const portfolioPeriodStatus = { today: '', week: '' };
+function showPortfolioRefreshFailure(error, refreshErrors = []) {
+  const failure = 'Refresh failed. ' + [error.message, ...refreshErrors].join(' ');
+  for (const [period, status] of Object.entries(portfolioPeriodStatus)) {
+    $('#' + period + 'Status').textContent = status
+      ? status + ' Showing last loaded figures. ' + failure
+      : failure;
+  }
+}
+
+function renderToday(value, refreshErrors = []) {
+  const today = value.today || {};
+  const dateLabel = today.date
+    ? (today.live ? 'Session ' : 'Last completed session ') + today.date + ' (Europe/Oslo)'
+    : '';
+  portfolioPeriodStatus.today = [dateLabel, ...(today.coverage || []), ...refreshErrors]
+    .filter(Boolean)
+    .join(' · ');
+  $('#todayStatus').textContent = portfolioPeriodStatus.today;
+  $('#todayMetrics').innerHTML =
+    toolTile(
+      'Current account value',
+      value.current_value_nok == null ? 'Unavailable' : money(value.current_value_nok),
+      'Recorded cash and holdings at provider quotes'
+    ) + portfolioPeriodTiles(today, 'Return assumes external cash flows occur at day end');
+  $('#todayHoldings').innerHTML = holdingMovements(today.holdings);
+}
+
+function renderLast7Days(week = {}, refreshErrors = [], currentHistory = []) {
+  const windowLabel = week.window_start
+    ? week.window_start + ' to ' + week.window_end + ' (Europe/Oslo)'
+    : '';
+  const latest =
+    week.date && week.date !== week.window_end ? 'Latest valuation date ' + week.date : '';
+  const closures =
+    week.curve?.length && week.closed_dates.length
+      ? 'Prior closes carried on ' + week.closed_dates.join(', ')
+      : '';
+  portfolioPeriodStatus.week = [
+    windowLabel,
+    latest,
+    closures,
+    ...(week.coverage || []),
+    ...refreshErrors,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  $('#weekStatus').textContent = portfolioPeriodStatus.week;
+  $('#weekMetrics').innerHTML = portfolioPeriodTiles(
+    week,
+    'Daily-linked return assumes external cash flows occur at day end'
+  );
+  renderWeeklyPerformanceChart(week, currentHistory);
+  $('#weekHoldings').innerHTML = holdingMovements(week.holdings);
+}
+
+function renderWeeklyPerformanceChart(period, currentHistory = []) {
+  const chart = $('#weekChart');
+  const curve = period.curve || [];
+  const actual = curve.filter(point=>Number.isFinite(Date.parse(point.date))&&Number.isFinite(point.adjusted_value_nok));
+  if (actual.length >= 2) {
+    chart.hidden = false;
+    plotWorkspaceChart(chart, {
+      title:'Investment value',
+      detail:'NOK · Excludes net external flows',
+      currency:'NOK',
+      points:actual.map(point=>({time:chartTime(point.date),value:point.adjusted_value_nok})),
+      days:8,
+    });
+    return;
+  }
+  const proxy = currentHistory
+    .filter(point=>Number.isFinite(Date.parse(point.date))&&Number.isFinite(point.value_nok))
+    .map(point=>({time:chartTime(point.date),value:point.value_nok}));
+  chart.hidden = proxy.length < 2;
+  if (chart.hidden) { clearWorkspaceChart(chart, ''); return; }
+  plotWorkspaceChart(chart, {
+    title:'Current holdings value (historical prices)',
+    detail:'NOK · Today’s share counts held constant; past trades and cash flows excluded',
+    currency:'NOK',
+    points:proxy,
+    days:8,
+  });
+}

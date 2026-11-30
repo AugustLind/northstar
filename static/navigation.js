@@ -1,4 +1,4 @@
-/* Four-workspace router with legacy-hash aliases. Views register before bootstrap. */
+/* Workspace router with legacy-hash aliases. Views register before bootstrap. */
 const workspaceRoutes = {
   daily: 'daily',
   announcements: 'daily',
@@ -6,6 +6,7 @@ const workspaceRoutes = {
   method: 'daily',
   recommendations: 'recommendations',
   portfolio: 'portfolio',
+  candidates: 'candidates',
   fit: 'portfolio',
   activity: 'portfolio',
   validation: 'validation',
@@ -14,6 +15,7 @@ const workspaceTitles = {
   daily: 'Overview',
   recommendations: 'Research',
   portfolio: 'Portfolio',
+  candidates: 'Candidates',
   validation: 'Strategy lab',
 };
 function workspaceElement(id) {
@@ -33,7 +35,7 @@ function workspaceUiControls() {
     const workspaceControl = control.closest && control.closest('.tab');
     const editorControl = control.form && control.form.id === 'positionForm';
     return (
-      (workspaceControl || editorControl) &&
+      (workspaceControl || editorControl) && control.dataset?.ephemeral === undefined &&
       !['file', 'password', 'hidden', 'button', 'submit', 'reset'].includes(control.type)
     );
   });
@@ -105,7 +107,7 @@ function workspaceFromLocation() {
     ? hashTarget
     : location.pathname === '/recommendations'
     ? 'recommendations'
-    : 'daily';
+    : 'portfolio';
 }
 function openWorkspace(target, updateHistory = true) {
   const destination = workspaceElement(target);
@@ -115,7 +117,8 @@ function openWorkspace(target, updateHistory = true) {
   $('#workspaceTitle').textContent = workspaceTitles[page];
   for (const section of document.querySelectorAll('.tab')) section.hidden = section.id !== page;
   for (const button of document.querySelectorAll('[data-tab]')) {
-    const active = button.dataset.tab === page;
+    const primary = page === 'recommendations' || page === 'validation' ? 'candidates' : page;
+    const active = button.dataset.tab === primary;
     button.classList.toggle('active', active);
     if (active) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
@@ -138,8 +141,10 @@ function openWorkspace(target, updateHistory = true) {
       history.pushState({ workspace: target }, '', nextUrl);
     lastWorkspaceLocation = nextUrl;
   }
-  if (page === 'daily') {
+  if (page === 'daily' || page === 'candidates') {
     if (typeof loadDaily === 'function') loadDaily();
+  }
+  if (page === 'daily') {
     if (typeof loadSystemStatus === 'function') loadSystemStatus();
   }
   if (page === 'portfolio') {
@@ -166,6 +171,8 @@ function clearWorkspaceUiFormState(formId) {
 }
 for (const button of document.querySelectorAll('[data-tab]'))
   button.onclick = () => openWorkspace(button.dataset.tab);
+for (const button of document.querySelectorAll('[data-open]'))
+  button.onclick = () => openWorkspace(button.dataset.open);
 function restoreWorkspaceFromLocation() {
   const currentLocation = location.pathname + location.search + location.hash;
   if (currentLocation === lastWorkspaceLocation) return;

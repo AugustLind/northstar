@@ -3,8 +3,8 @@ import math
 import time
 import unittest
 from unittest.mock import patch
-import portfolio_fit as pf
-import research
+from northstar import portfolio_fit as pf
+from northstar import research
 
 NOW=1800000000
 
@@ -48,7 +48,7 @@ class PortfolioFitTests(unittest.TestCase):
         self.assertEqual(v['total_nok'],10500)
 
     def test_missing_price_blocks_total_weights_and_preview(self):
-        s=snapshot();s['quotes']['A']['asof']-=5*86400
+        s=snapshot();s['quotes']['A']['asof']-=5*86400;s['quotes']['A.OL']['asof']-=5*86400
         v=pf.context(s,profile(),NOW)
         self.assertIsNone(v['total_nok'])
         self.assertIsNone(v['holdings'][0]['weight_pct'])
@@ -154,7 +154,7 @@ class PortfolioFitTests(unittest.TestCase):
 
     def test_rank_never_changes_and_stale_report_cannot_clear(self):
         card={'symbol':'B.OL','price':100,'asof':NOW,'action':'Consider buying','rank_eligible':True,'rank':1,'composite':90}
-        import decision_policy
+        from northstar import decision_policy
         report={'generated':NOW,'policy_version':decision_policy.VERSION,'cards':[card]};saved=copy.deepcopy(report)
         v=pf.view(snapshot(),report,profile(),NOW)
         self.assertTrue(v['candidates'][0]['buy_candidate'])

@@ -3,7 +3,7 @@ const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const nodes={};
 const strategyLabHtml=fs.readFileSync('static/index.html','utf8');
 for(const disclosure of ['experimental decision rules','fixed 20-position monthly baseline','including poor results','explicit investor promotion applies a position count to primary','cannot establish point-in-time or delisted-stock performance'])assert(strategyLabHtml.includes(disclosure));
-function element(){return {textContent:'',innerHTML:'',value:'',disabled:false,hidden:false,dataset:{},elements:{},classList:{toggle(){}},attributes:{},setAttribute(k,v){this.attributes[k]=v;},removeAttribute(k){delete this.attributes[k];},addEventListener(){},click(){if(this.onclick)this.onclick();},showModal(){},close(){}};}
+function element(){return {textContent:'',innerHTML:'',value:'',disabled:false,hidden:false,dataset:{},elements:{},classList:{toggle(){}},attributes:{},setAttribute(k,v){this.attributes[k]=v;},removeAttribute(k){delete this.attributes[k];},addEventListener(){},click(){if(this.onclick)this.onclick();},showModal(){},close(){},reset(){}};}
 const form=element();for(const name of ['universe','interval_minutes','model','min_turnover_nok','llm_enabled'])form.elements[name]=element();nodes['#researchSettings']=form;
 nodes['#adviceFilter']=element();nodes['#adviceFilter'].value='all';nodes['#rankBy']=element();nodes['#rankBy'].value='composite';
 const fitForm=element();for(const name of ['cash_nok','purchase_nok','buy_fee_nok','sell_fee_nok','max_stock_pct','max_sector_pct','reserve_pct','max_buy_fee_pct','review_sell_pct','risk_warning_pct','confirm_sessions','signal_wait_hours','trade_cooldown_days','min_change_pct'])fitForm.elements[name]=element();nodes['#fitPreferences']=fitForm;
@@ -25,7 +25,7 @@ const chartStorage=new Map();
 const summaryFixture={symbol:'BOUV.OL',generated:now,current:true,qualifies:true,action:'Consider buying',why:['Measured entry evidence'],invalidation:['Below MA200 and negative momentum'],risks:['<untrusted>'],checks:[{label:'Close above MA200',passes:true}],portfolio:{buy_shares:0,reason:'Waiting for confirmation'},method:'Existing rules'};
 const riskFixture={generated:now,status:'available',observations:120,missing:[],volatility_pct:20,var95_pct:2,tail95_pct:3,concentration:{largest_company_pct:30},risk_contributions:[{symbol:'<untrusted>',weight_pct:30,annual_volatility_pct:20,risk_share_pct:100,volatility_contribution_pct:20}],correlations:[{symbol:'A.OL',values:[1]}],curve:history,scenarios:[{label:'Equities -20%',change_nok:-200,change_pct:-20,after_nok:800}],method:'Current-weight proxy'};
 const systemFixture={generated:now,uptime_seconds:120,state:'attention',components:[{label:'<untrusted>',state:'partial',detail:'1 stale quote',action:'Refresh market data'}],workers:[{name:'research',state:'running'}],email_history:[{kind:'test',status:'sent',created:now,attempts:1,sent:now}]};
-const workspaceNames=['daily','recommendations','portfolio','validation'];
+const workspaceNames=['daily','recommendations','portfolio','candidates','validation'];
 const workspaceSections=workspaceNames.map(id=>{const n=element();n.id=id;nodes['#'+id]=n;return n;});
 nodes['#workspaceTitle']=element();
 const workspaceButtons=workspaceNames.map(tab=>{const n=element();n.dataset.tab=tab;nodes['[data-tab="'+tab+'"]']=n;return n;});
@@ -34,9 +34,15 @@ const context={Intl,Date,Number,String,JSON,Object,Math,URL,Blob:class{},console
  document:{querySelector(s){return nodes[s]||(nodes[s]=element());},querySelectorAll(s){if(s==='[data-import-select]')return importSelections;if(s==='[data-tab]')return workspaceButtons;if(s==='.tab')return workspaceSections;return [];},createElement:element},
  fetch:async (path,options)=>{requests.push({path,options});if(path.endsWith('/api/email/settings')){emailFixture.enabled=JSON.parse(options.body).enabled;emailFixture.active=emailFixture.enabled;return {ok:true,json:async()=>emailFixture};}if(path.endsWith('/api/email/test'))return {ok:true,json:async()=>({queued:true,message:'Test queued. Check delivery status and your inbox.'})};return {ok:true,json:async()=>path.includes('/api/account-performance?')?accountPerformanceFixture:path.startsWith('https://api.example.com/api/archive')?{kinds:[],runs:[],method:'Known since capture'}:path.endsWith('/api/system-status')?systemFixture:path.includes('/api/portfolio-risk?')?riskFixture:path.includes('/api/stock-summary?')?summaryFixture:path.endsWith('/api/validation')?{historical:null,paper:{snapshots:[],method:'Forward samples'},progress:{}}:path.endsWith('/api/daily')?dailyFixture:path.endsWith('/api/ledger')?{initialized:false,reconciled:false,cash_nok:0,count:0,events:[],method:'Net cash already includes fees'}:path.endsWith('/api/alerts/read')?{saved:true}:path.endsWith('/api/trade-plan')?planFixture:path.endsWith('/api/import/preview')?importFixture:path.endsWith('/api/import/apply')?{updated:1}:path.endsWith('/api/portfolio-fit')?fitFixture:path.includes('/api/announcements?')?{status:'available',fetched:now,from:'2026-10-21',to:'2026-10-27',focus_symbols:['BOUV.OL'],counts:{last24h:1,priority_review:1,earnings:1},items:[{id:'1',symbol:'BOUV.OL',title:'Q3 results <untrusted>',published:now,first_seen:now,url:'https://newsweb.oslobors.no/message/1',classification:{kind:'earnings',label:'Earnings / business update',priority:3,why:'Read the source report.'},categories:[]}],last24h:[],events:[]}:path.includes('/api/fundamentals?')?{status:'available',period:'2025-12-31',assessment:{label:'Mixed annual conditions',passed:2,covered:3,period:'2025-12-31',checks:[{passes:false,label:'Annual income positive',period:'2025-12-31'}],method:'Annual checks only'},fetched:now,metrics:{revenue:{value:1200,currency:'NOK',unit:'amount',period:'2025-12-31'}},signals:['Annual revenue increased.'],history:{},source:'Fixture provider',source_url:'https://finance.yahoo.com/quote/BOUV.OL/financials/'}:path.includes('/api/history?')?{history,currency:'NOK',asof:now,history_basis:'Adjusted close'}:path.endsWith('/api/state')?{positions:[],quotes:{}}:{report,worker:{running:false,next_run:now+3600},settings:{universe:['BOUV.OL'],interval_minutes:360,model:'qwen2.5:3b',min_turnover_nok:250000,llm_enabled:false}}};}};
 vm.createContext(context);
-for(const file of JSON.parse(fs.readFileSync('static/assets.json','utf8')).scripts){if(file!=='config.js')vm.runInContext(fs.readFileSync('static/'+file,'utf8'),context);}
+for(const file of JSON.parse(fs.readFileSync('static/assets.json','utf8')).scripts){if(!['config.js','lightweight-charts.js'].includes(file))vm.runInContext(fs.readFileSync('static/'+file,'utf8'),context);}
 setImmediate(async()=>{
  try{
+ const savedPositions=vm.runInContext('state.positions',context);
+ const savedQuotes=vm.runInContext('state.quotes',context);
+ vm.runInContext("state.positions=[{symbol:'A',currency:'NOK',shares:1,cost:100,below:null,above:null}];state.quotes={'A':{price:200,currency:'NOK',asof:Date.now()/1000,source:'Bare source'},'A.OL':{price:100,currency:'NOK',asof:Date.now()/1000,source:'Canonical source'}};render()",context);
+ assert(nodes['#holdings'].innerHTML.includes('Canonical source'));
+ assert(!nodes['#holdings'].innerHTML.includes('Bare source'));
+ vm.runInContext('state.positions=restoredPositions;state.quotes=restoredQuotes;render()',Object.assign(context,{restoredPositions:savedPositions,restoredQuotes:savedQuotes}));
  await vm.runInContext('loadSystemStatus()',context);
  assert(nodes['#systemComponents'].innerHTML.includes('&lt;untrusted&gt;'));
  assert(!nodes['#systemComponents'].innerHTML.includes('<untrusted>'));
@@ -49,6 +55,27 @@ setImmediate(async()=>{
  assert(nodes['#accountPerformanceChart'].innerHTML.includes('No complete'));
  await vm.runInContext('loadOverviewAccount()',context);
  assert(nodes['#overviewAccountStatus'].textContent.includes('Today’s movement needs a reconciled ledger.'));
+ const signedPerformance={...accountPerformanceFixture,status:'available',from:'2026-11-01',to:'2026-11-21',today_change_nok:-12,today_change_pct:-0.2,investment_pnl_nok:50,daily_linked_return_pct:-1,modified_dietz_pct:0,realized_trade_pnl_nok:10};
+ vm.runInContext('renderAccountPerformance('+JSON.stringify(signedPerformance)+')',context);
+ assert(nodes['#accountPerformanceMetrics'].innerHTML.includes('<strong class="positive">'));
+ assert(nodes['#accountPerformanceMetrics'].innerHTML.includes('<strong class="negative">'));
+ assert(nodes['#accountPerformanceMetrics'].innerHTML.includes('<strong class="">0.0%</strong>'));
+ const savedState=vm.runInContext('state',context);
+ const saleForm=nodes['#salePlannerForm'];
+ for(const name of ['goal','timing','target','cash','limit'])saleForm.elements[name]=element();
+ saleForm.elements.goal.value='exit';saleForm.elements.timing.value='soon';
+ context.saleTestState={positions:[{symbol:'SYNTH.OL',currency:'NOK',shares:3,cost:100}],quotes:{'SYNTH.OL':{currency:'NOK',price:150,asof:now}},portfolio_preferences:{sell_fee_nok:79}};
+ vm.runInContext("state=saleTestState;salePlannerSymbol='SYNTH.OL';renderSalePlan()",context);
+ assert(nodes['#salePlannerResult'].textContent.includes('Estimated gain/loss after selling fee: '+vm.runInContext('money(71)',context)));
+ context.saleTestState.quotes['SYNTH.OL'].price=110;
+ vm.runInContext('renderSalePlan()',context);
+ assert(nodes['#salePlannerResult'].textContent.includes('Estimated gain/loss after selling fee: '+vm.runInContext('money(-49)',context)));
+ context.saleTestState.portfolio_preferences.sell_fee_nok=null;
+ vm.runInContext('renderSalePlan()',context);
+ assert(nodes['#salePlannerResult'].textContent.includes('Gain/loss after selling fee unavailable'));
+ assert(!nodes['#salePlannerResult'].textContent.includes('Estimated gain/loss after selling fee:'));
+ context.savedState=savedState;vm.runInContext('state=savedState',context);
+ delete context.savedState;delete context.saleTestState;
  let finishOverviewRequest;
  const accountOriginalFetch=context.fetch;
  context.fetch=(path,options)=>path.includes('/api/account-performance?')?new Promise(resolve=>{finishOverviewRequest=()=>resolve({ok:true,json:async()=>accountPerformanceFixture});}):accountOriginalFetch(path,options);
@@ -74,14 +101,14 @@ setImmediate(async()=>{
  context.location.hash='#fit';
  assert.strictEqual(vm.runInContext('workspaceFromLocation()',context),'fit');
  context.location.hash='';context.location.pathname='/';
- assert.strictEqual(vm.runInContext('workspaceFromLocation()',context),'daily');
+ assert.strictEqual(vm.runInContext('workspaceFromLocation()',context),'portfolio');
  context.location.pathname='/recommendations';
  for(const [target,page] of [['unrecognised:hash','daily'],['fit','portfolio'],['activity','portfolio'],['announcements','daily'],['method','daily'],['validation','validation']]){
   vm.runInContext("openWorkspace('"+target+"')",context);
   assert.strictEqual(workspaceSections.filter(n=>!n.hidden).length,1);
   assert.strictEqual(nodes['#'+page].hidden,false);
-  assert.strictEqual(nodes['[data-tab="'+page+'"]'].attributes['aria-current'],'page');
-  assert.strictEqual(nodes['#workspaceTitle'].textContent,{daily:'Overview',recommendations:'Research',portfolio:'Portfolio',validation:'Strategy lab'}[page]);
+  assert.strictEqual(nodes['[data-tab="'+(page==='validation'?'candidates':page)+'"]'].attributes['aria-current'],'page');
+  assert.strictEqual(nodes['#workspaceTitle'].textContent,{daily:'Overview',recommendations:'Research',portfolio:'Portfolio',candidates:'Candidates',validation:'Strategy lab'}[page]);
   if(target!==page&&target!=='unrecognised:hash')assert(nodes['#'+target+'Group'].open);
  }
  assert(workspaceHistory.includes('/recommendations#fit'));
@@ -169,17 +196,77 @@ setImmediate(async()=>{
  assert(nodes['#quantityPlanMain'].innerHTML.includes('&lt;untrusted&gt;'));
  assert(!nodes['#quantityPlanMain'].innerHTML.includes('<untrusted>'));
  assert(nodes['#quantityPlanMain'].innerHTML.includes('Shared budget'));
- await vm.runInContext('loadDaily()',context);
+ nodes['#daily'].hidden=true;
+ nodes['#portfolio'].hidden=true;
+ const beforeCandidates=requests.length;
+ const previousFetch=context.fetch;
+ let releaseDaily;
+ context.fetch=(path,options)=>{
+  requests.push({path,options});
+  if(path.endsWith('/api/daily'))
+   return new Promise(resolve=>{releaseDaily=()=>resolve({ok:true,json:async()=>dailyFixture});});
+  return previousFetch(path,options);
+ };
+ const firstDaily=vm.runInContext('loadDailyInBackground()',context);
+ const secondDaily=vm.runInContext('loadDailyInBackground()',context);
+ await Promise.resolve();
+ assert.strictEqual(requests.slice(beforeCandidates).filter(r=>r.path.endsWith('/api/daily')).length,1);
+ let releaseNavigation;
+ context.fetch=(path,options)=>{
+  requests.push({path,options});
+  if(path.endsWith('/api/daily'))
+   return new Promise(resolve=>{releaseNavigation=()=>resolve({ok:true,json:async()=>({...dailyFixture,generated:now+3})});});
+  return previousFetch(path,options);
+ };
+ const navigationDaily=vm.runInContext('loadDaily()',context);
+ await Promise.resolve();
+ assert.strictEqual(requests.slice(beforeCandidates).filter(r=>r.path.endsWith('/api/daily')).length,2);
+ releaseNavigation();
+ await navigationDaily;
+ releaseDaily();
+ await Promise.all([firstDaily,secondDaily]);
+ assert.strictEqual(vm.runInContext('dailyView.generated',context),now+3);
+ context.fetch=previousFetch;
+ const originalKey=vm.runInContext('accessKey',context);
+ let releaseAnonymous,releaseAuthenticated;
+ context.fetch=(path,options)=>{
+  requests.push({path,options});
+  if(path.endsWith('/api/daily'))
+   return new Promise(resolve=>{
+    const release=fixture=>resolve({ok:true,json:async()=>fixture});
+    if(options.headers.Authorization==='Bearer replacement-key') releaseAuthenticated=()=>release({...dailyFixture,generated:now+2});
+    else releaseAnonymous=()=>release({...dailyFixture,generated:now+1});
+   });
+  return previousFetch(path,options);
+ };
+ const beforeCredentialChange=requests.length;
+ const anonymousReview=vm.runInContext('loadDaily()',context);
+ await Promise.resolve();
+ vm.runInContext("resetTradingWorkspace(); accessKey='replacement-key'",context);
+ const authenticatedReview=vm.runInContext('loadDailyInBackground()',context);
+ await Promise.resolve();
+ assert.strictEqual(requests.slice(beforeCredentialChange).filter(r=>r.path.endsWith('/api/daily')).length,2);
+ releaseAnonymous();
+ await anonymousReview;
+ assert.strictEqual(vm.runInContext('dailyView',context),null);
+ assert.strictEqual(vm.runInContext('loadDailyInBackground()',context),authenticatedReview);
+ releaseAuthenticated();
+ await authenticatedReview;
+ assert.strictEqual(vm.runInContext('dailyView.generated',context),now+2);
+ vm.runInContext('accessKey='+JSON.stringify(originalKey),context);
+ context.fetch=previousFetch;
+ assert(!requests.slice(beforeCandidates).some(r=>r.path.includes('/api/account-performance')));
+ nodes['#portfolio'].hidden=false;
  assert(nodes['#dailyTop'].innerHTML.includes('Review &lt;untrusted&gt;'));
  assert(nodes['#dailyTop'].innerHTML.includes('data-review-action="holding"'));
  assert(nodes['#portfolioReviewEntry'].innerHTML.includes('Review portfolio'));
  assert(!nodes['#dailyTop'].innerHTML.includes('javascript:'));
- const candidate=(i)=>({symbol:'CAND'+i+'.OL',name:'Candidate <'+i+'>',rank:i,buy_shares:2,total_nok:279,portfolio_reason:'Fits Energy limits <safe>'});
+ const candidate=(i)=>({symbol:'CAND'+i+'.OL',name:'Candidate <'+i+'>',rank:i,rank_eligible:true,action:'Consider buying',reasons:['Fits Energy limits <safe>']});
  for(let count=0;count<=3;count++){
-  vm.runInContext('renderBuyCandidates('+JSON.stringify({buy_candidates:Array.from({length:count},(_,i)=>candidate(i)),buy_candidates_stale:false,buy_candidate_warnings:[]})+')',context);
+  vm.runInContext('renderBuyCandidates('+JSON.stringify({top_candidates:Array.from({length:count},(_,i)=>candidate(i)),buy_candidates_stale:false,buy_candidate_warnings:[]})+')',context);
   assert.strictEqual((nodes['#buyCandidates'].innerHTML.match(/data-candidate-stock=/g)||[]).length,count);
  }
- vm.runInContext('renderBuyCandidates('+JSON.stringify({buy_candidates:Array.from({length:5},(_,i)=>candidate(i)),buy_candidates_stale:false,buy_candidate_warnings:[]})+')',context);
+ vm.runInContext('renderBuyCandidates('+JSON.stringify({top_candidates:Array.from({length:6},(_,i)=>candidate(i)),buy_candidates_stale:false,buy_candidate_warnings:[]})+')',context);
  assert.strictEqual((nodes['#buyCandidates'].innerHTML.match(/data-candidate-stock=/g)||[]).length,3);
  assert(nodes['#buyCandidates'].innerHTML.includes('&lt;safe&gt;'));
  assert(!nodes['#buyCandidates'].innerHTML.includes('<safe>'));
@@ -252,6 +339,87 @@ setImmediate(async()=>{
  vm.runInContext("researchView.report.generated=Date.now()/1000-2*86400;renderAdvice()",context);
  assert(!nodes['#adviceCards'].innerHTML.includes('Hold / monitor'));
  assert(nodes['#adviceSummary'].textContent.includes('0 buy candidates'));
+ const performanceFetch=context.fetch;
+ const todayFixture={date:'2026-11-21',previous_date:'2026-11-20',live:false,coverage:[],change_nok:100,
+   change_pct:1,net_external_nok:0,opening_nok:10000,ending_nok:10100,holdings:[],
+   curve:[{date:'2026-11-20',value_nok:10000,adjusted_value_nok:10000},{date:'2026-11-21',value_nok:11100,adjusted_value_nok:10100}]};
+ const weekFixture={...todayFixture,window_start:'2026-11-15',window_end:'2026-11-21',closed_dates:['2026-11-21']};
+ const historicalCurve=[{date:'2026-11-10',value_nok:9800},{date:'2026-11-20',value_nok:10000}];
+ const portfolioPlots=[];
+ const originalPlot=context.plotWorkspaceChart;
+ context.plotWorkspaceChart=(container,options)=>{
+   if(container===nodes['#todayChart']) portfolioPlots.push(options);
+   return originalPlot(container,options);
+ };
+ context.fetch=async()=>({ok:true,json:async()=>({...accountPerformanceFixture,
+   curve:historicalCurve,today:todayFixture,last_7_days:{...weekFixture,curve:[]}})});
+ await vm.runInContext('loadOverviewAccount()',context);
+ assert.deepStrictEqual(Array.from(portfolioPlots.at(-1).points,point=>point.value),[9800,10000,11100]);
+ assert.strictEqual(portfolioPlots.at(-1).startWithHistory,true);
+ context.plotWorkspaceChart=originalPlot;
+ const currentHistory=[{date:'2026-11-19',value_nok:4200},{date:'2026-11-20',value_nok:4417.82}];
+ const proxyPlots=[];
+ context.plotWorkspaceChart=(container,options)=>{
+   if(container===nodes['#todayChart']||container===nodes['#weekChart'])proxyPlots.push({container,options});
+   return originalPlot(container,options);
+ };
+ context.fetch=async()=>({ok:true,json:async()=>({...accountPerformanceFixture,
+   current_holdings_value_history:currentHistory,today:{...todayFixture,curve:[]},
+   last_7_days:{...weekFixture,curve:[]}})});
+ await vm.runInContext('loadOverviewAccount()',context);
+ assert(proxyPlots.some(({container,options})=>container===nodes['#todayChart']&&
+   options.title==='Current holdings value (historical prices)'&&options.points.length===2));
+ assert(proxyPlots.some(({container,options})=>container===nodes['#weekChart']&&
+   options.title==='Current holdings value (historical prices)'&&options.points.length===2));
+ context.plotWorkspaceChart=originalPlot;
+ context.fetch=async()=>({ok:true,json:async()=>({...accountPerformanceFixture,today:todayFixture,last_7_days:weekFixture})});
+ await vm.runInContext('loadOverviewAccount()',context);
+ const todayStatus=nodes['#todayStatus'];
+ const todayMetrics=nodes['#todayMetrics'].innerHTML;
+ const todayChart=nodes['#todayChart'].innerHTML;
+ assert(todayStatus.textContent.includes(todayFixture.date));
+ assert(nodes['#overviewMove'].textContent.endsWith(' · 1.00%'));
+ assert(nodes['#overviewMoveMeta'].textContent.includes('Last completed session ' + todayFixture.date));
+ assert(todayMetrics.includes('Investment performance'));
+ assert(nodes['#todayChart'].textContent.includes('Chart unavailable'));
+ const weekChart=nodes['#weekChart'].innerHTML;
+ assert(nodes['#weekChart'].textContent.includes('Chart unavailable'));
+ context.fetch=async()=>{throw Error('fixture disconnected');};
+ await vm.runInContext('loadOverviewAccount()',context);
+ assert(todayStatus.textContent.includes(todayFixture.date),'Retained figures must keep their session date.');
+ assert(todayStatus.textContent.includes('Refresh failed'));
+ assert.strictEqual(nodes['#todayMetrics'].innerHTML,todayMetrics);
+ assert.strictEqual(nodes['#todayChart'].innerHTML,todayChart);
+ assert(nodes['#weekStatus'].textContent.includes('Refresh failed'));
+ assert(nodes['#weekStatus'].textContent.includes(weekFixture.window_start));
+ assert.strictEqual(nodes['#weekChart'].innerHTML,weekChart);
+ context.fetch=async()=>({ok:true,json:async()=>({...accountPerformanceFixture,today:{...todayFixture,date:'2026-11-23',live:true}})});
+ await vm.runInContext('loadOverviewAccount()',context);
+ assert(todayStatus.textContent.includes('2026-11-23'));
+ assert(!todayStatus.textContent.includes('Refresh failed'));
+ const holdingNotice='BOUV.OL: missing session quote.';
+ const providerError='Watchlist quote refresh failed.';
+ context.fetch=async (url)=>({ok:true,json:async()=>url.endsWith('/api/refresh')
+   ? {errors:[providerError]}
+   : {...accountPerformanceFixture,today:{...todayFixture,coverage:[holdingNotice],change_nok:null}}});
+ const refreshToday=nodes['#refreshToday'];
+ await refreshToday.onclick({currentTarget:refreshToday});
+ assert(todayStatus.textContent.includes(holdingNotice));
+ assert(todayStatus.textContent.includes(providerError));
+ context.fetch=performanceFetch;
+
+ const rememberedKey='northstar-remembered-session';
+ const newSession={origin:'https://api.example.com',token:'ns-session-created-in-another-tab'};
+ chartStorage.set(rememberedKey,JSON.stringify(newSession));
+ context.window.localStorage.removeItem=(key)=>chartStorage.delete(key);
+ let reloaded=false;
+ context.location.reload=()=>{reloaded=true;};
+ await nodes['#disconnect'].onclick();
+ assert(requests.some(({path,options})=>path===newSession.origin+'/api/session/sign-out'
+   && options.headers.Authorization==='Bearer '+newSession.token));
+ assert(!chartStorage.has(rememberedKey));
+ assert(!browserStorage.has('northstar-key'));
+ assert(reloaded);
  console.log('UI contract and chart rendering smoke checks passed (not browser QA).');
  }catch(error){console.error(error);process.exitCode=1;}
 });

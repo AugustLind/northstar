@@ -7,20 +7,20 @@ import json
 import math
 import threading
 import re
-import indicators
-import decision_policy as policy
-import fundamentals
-import portfolio_fit
-import trade_plan
-import company_data
-import announcements
-import universe as oslo_universe
-import return_estimates
+from northstar import indicators
+from northstar import decision_policy as policy
+from northstar import fundamentals
+from northstar import portfolio_fit
+from northstar import trade_plan
+from northstar import company_data
+from northstar import announcements
+from northstar import universe as oslo_universe
+from northstar import return_estimates
 import time
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
-SCOPE = 'oslo-multifactor-v2'
+SCOPE = 'oslo-multifactor-v3'
 UNIVERSE_SOURCE = oslo_universe.SOURCE
 DEFAULT_UNIVERSE = oslo_universe.SYMBOLS
 DEFAULT_SETTINGS = {'universe': DEFAULT_UNIVERSE, 'interval_minutes': 360,
@@ -112,6 +112,8 @@ def screen(symbol, q, position=None, min_turnover_nok=250000, as_of=None):
                f'Annualised daily-price volatility: {volatility:.1f}%.']
     decision = policy.decide(result['metrics'], q['price'], position, min_turnover_nok)
     result.update(decision)
+    if decision['action'] in policy.REVIEW_LEVELS:
+        result['review_price'] = position[policy.REVIEW_LEVELS[decision['action']]]
     result['reasons'] = result.pop('policy_reasons') + reasons
     return result
 
@@ -125,7 +127,8 @@ def build_report(snapshot, universe, min_turnover_nok=250000, as_of=None, promot
     seen = set()
     cards = []
     for p in positions:
-        cards.append(screen(p['symbol'], quotes.get(p['symbol']), p, min_turnover_nok, as_of=now))
+        cards.append(screen(p['symbol'], quotes.get(canonical(p)) or quotes.get(p['symbol']),
+                            p, min_turnover_nok, as_of=now))
         seen.add(canonical(p))
     for symbol in universe:
         if symbol.endswith('.OL') and symbol not in seen:

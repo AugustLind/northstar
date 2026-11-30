@@ -53,6 +53,29 @@ class HostingTests(unittest.TestCase):
         self.assertEqual(allowed['status'],200)
         self.assertEqual(allowed['body']['positions'],[])
 
+    def test_remembered_sessions_require_access_key_and_can_be_revoked(self):
+        headers = {'Origin': 'https://owner.github.io', 'Content-Type': 'application/json',
+                   'Authorization': 'Bearer test-key'}
+
+        def remember():
+            response = self.request('POST', '/api/session/remember', headers)
+            self.assertEqual(response['status'], 200)
+            return {**headers, 'Authorization': 'Bearer ' + response['body']['token']}
+
+        self.assertEqual(self.request('POST', '/api/session/remember',
+                                     {**headers, 'Authorization': 'Bearer wrong'})['status'], 401)
+        browser, other_browser = remember(), remember()
+        self.assertEqual(self.request('GET', '/api/state', browser)['status'], 200)
+        self.assertEqual(self.request('POST', '/api/session/remember', browser)['status'], 401)
+        self.assertEqual(self.request('POST', '/api/session/sign-out', browser)['status'], 200)
+        self.assertEqual(self.request('GET', '/api/state', browser)['status'], 401)
+        self.assertEqual(self.request('GET', '/api/state', other_browser)['status'], 200)
+        with patch.dict(os.environ, {'NORTHSTAR_ACCESS_KEY_HASH': hashlib.sha256(b'rotated').hexdigest()}):
+            self.assertEqual(self.request('GET', '/api/state', other_browser)['status'], 401)
+        app.revoke_remembered_sessions()
+        self.assertEqual(self.request('GET', '/api/state', other_browser)['status'], 401)
+        self.assertEqual(self.request('GET', '/api/state', headers)['status'], 200)
+
     def test_preflight_is_allowed_only_for_configured_origins(self):
         allowed=self.request('OPTIONS','/api/state',{'Origin':'https://owner.github.io'})
         self.assertEqual(allowed['status'],204)
@@ -182,17 +205,34 @@ class HostingTests(unittest.TestCase):
         self.assertTrue(all(a['read'] for a in app.read_meta('dashboard_alerts')))
         self.assertFalse(self.request('GET','/api/ledger',headers)['body']['initialized'])
 
+    def test_daily_serves_reviews_when_another_connection_holds_the_write_lock(self):
+        headers={'Authorization':'Bearer test-key'}
+        initial=self.request('GET','/api/daily',headers)
+        self.assertEqual(initial['status'],200)
+        saved=app.read_meta('dashboard_alerts')
+        self.assertTrue(saved)
+        with app.connect() as writer:
+            writer.execute('BEGIN IMMEDIATE')
+            daily=self.request('GET','/api/daily',headers)
+            self.assertEqual(daily['status'],200)
+            self.assertEqual(daily['body']['alerts'],saved)
+            self.assertGreater(daily['body']['generated'],initial['body']['generated'])
+            self.assertIn('buy_candidates',daily['body'])
+        recovered=self.request('GET','/api/daily',headers)
+        self.assertEqual(recovered['status'],200)
+        self.assertEqual(recovered['body']['alerts'],app.read_meta('dashboard_alerts'))
+
     def test_validation_queues_single_job_and_preserves_result_on_failure(self):
         class ImmediateThread:
             def __init__(self,**kwargs):self.target=kwargs['target']
             def start(self):self.target()
         headers={'Authorization':'Bearer test-key','Content-Type':'application/json'}
-        with patch('app.threading.Thread',ImmediateThread),patch('validation.evaluate',return_value={'generated':123,'curve':[]}):
+        with patch('app.threading.Thread',ImmediateThread),patch('northstar.validation.evaluate',return_value={'generated':123,'curve':[]}):
             response=self.request('POST','/api/validation',headers,{'initial_capital':100000,'robustness':False})
         self.assertTrue(response['body']['queued'])
         self.assertEqual(app.read_meta('validation_report')['generated'],123)
         self.assertFalse(app.read_meta('validation_progress')['running'])
-        with patch('app.threading.Thread',ImmediateThread),patch('validation.evaluate',side_effect=ValueError('Not enough history')):
+        with patch('app.threading.Thread',ImmediateThread),patch('northstar.validation.evaluate',side_effect=ValueError('Not enough history')):
             self.request('POST','/api/validation',headers,{'initial_capital':100000,'robustness':False})
         self.assertEqual(app.read_meta('validation_report')['generated'],123)
         self.assertEqual(app.read_meta('validation_progress')['error'],'Not enough history')
@@ -207,8 +247,10 @@ class HostingTests(unittest.TestCase):
             staged=Path(tmp)
             (staged/'scripts').mkdir();(staged/'static').mkdir();(staged/'data').mkdir()
             shutil.copy2(root/'scripts/build-pages.py',staged/'scripts/build-pages.py')
-            shutil.copy2(root/'ui_assets.py',staged/'ui_assets.py')
-            import ui_assets
+            (staged/'northstar').mkdir()
+            for name in ('__init__.py', 'ui_assets.py'):
+                shutil.copy2(root/'northstar'/name, staged/'northstar'/name)
+            from northstar import ui_assets
             for name in ui_assets.public_files(root):
                 shutil.copy2(root/'static'/name,staged/'static'/name)
             (staged/'data/private.db').write_text('private portfolio')

@@ -7,13 +7,14 @@ import datetime as dt
 import math
 import time
 from zoneinfo import ZoneInfo
-import portfolio_fit as pf
+from northstar import portfolio_fit as pf
 
 VERSION='ledger-performance-v1'
 METHOD=('Account valuations use historical-share-unit closes, recorded quantities and dated NOK cash. '
         'Net broker cash already includes fees and withholding; reported fee fields are informational. '
         'Dividend income is recognised on its recorded cash date, not inferred from adjusted prices. '
         'Daily-linked returns assume external deposits/withdrawals occur at day end; transaction exports contain no intraday timing. '
+        'Manual broker-cash overwrites are dated cash adjustments, not external contributions, and affect measured account P&L. '
         'Modified Dietz is a date-weighted approximation, not certified true time-weighted or broker-reported performance. '
         'USD holdings use same-date USD/NOK; issuer business-currency exposure is not inferred. '
         'No missing trades, unsupported transfers, accruals, corporate actions or historical cost bases are invented.')
@@ -101,6 +102,44 @@ def current_summary(snapshot,now,events=()):
     return result
 
 
+def current_holdings_value_history(snapshot,now):
+    """Value today's holdings at historical closes; this is not account performance."""
+    positions=[p for p in snapshot.get('positions',[])
+              if finite(p.get('shares')) and p['shares']>0]
+    if not positions:return []
+    quotes=snapshot.get('quotes',{})
+    today=dt.datetime.fromtimestamp(now,OSLO).date()
+    def prices_for(quote,currency):
+        if not quote or quote.get('currency')!=currency or quote.get('account_history_version')!=1:return {}
+        prices={}
+        for bar in quote.get('history',[]):
+            if not isinstance(bar,dict):continue
+            stamp=bar.get('time');close=bar.get('account_close')
+            if not finite(stamp) or not finite(close) or close<=0:continue
+            try:date=dt.datetime.fromtimestamp(stamp,OSLO).date()
+            except (OverflowError,OSError,ValueError):continue
+            if date<today:prices[date.isoformat()]=close
+        return prices
+    series=[]
+    for position in positions:
+        symbol=pf.canonical(position['symbol'],position['currency'])
+        quote=quotes.get(symbol) or quotes.get(position['symbol'])
+        prices=prices_for(quote,position['currency'])
+        fx_prices={}
+        if position['currency']=='USD':
+            fx_prices=prices_for(quotes.get('NOK=X'),'NOK')
+            prices={date:value*fx_prices[date] for date,value in prices.items() if date in fx_prices}
+        elif position['currency']!='NOK':
+            return []
+        if not prices:return []
+        series.append((position['shares'],prices))
+    dates=set.intersection(*(set(prices) for _,prices in series))
+    cash=snapshot.get('manual_portfolio_preferences',{}).get('cash_nok')
+    if not finite(cash):return []
+    return [{'date':date,'value_nok':cash+sum(shares*prices[date] for shares,prices in series)}
+            for date in sorted(dates)]
+
+
 def positions_map(rows):
     result={}
     for p in rows:
@@ -127,6 +166,252 @@ def apply_event(holdings,e,reverse=False):
             book=0. if p['shares']<=1e-10 else p['shares']*p['cost'] if p.get('cost') is not None else None
             p['cost']=(book+abs(e['net_cash']))/(p['shares']+delta) if book is not None and p['shares']+delta else None
         p['shares']=max(0,p['shares']+delta)
+
+
+OSLO = ZoneInfo('Europe/Oslo')
+NEW_YORK = ZoneInfo('America/New_York')
+
+
+def oslo_session(date):
+    """Regular Oslo Børs sessions, including the exchange's recurring closures."""
+    if date.weekday() >= 5 or (date.month, date.day) in {
+        (1, 1), (5, 1), (5, 17), (12, 24), (12, 25), (12, 26), (12, 31)
+    }:
+        return False
+    # Gregorian Easter (Meeus/Jones/Butcher).
+    year = date.year
+    cycle = year % 19
+    century, year_in_century = divmod(year, 100)
+    leap_centuries, century_remainder = divmod(century, 4)
+    correction = (century - (century + 8) // 25 + 1) // 3
+    epact = (19 * cycle + century - leap_centuries - correction + 15) % 30
+    leap_years, year_remainder = divmod(year_in_century, 4)
+    weekday = (32 + 2 * century_remainder + 2 * leap_years - epact - year_remainder) % 7
+    month, day_index = divmod(epact + weekday - 7 * ((cycle + 11 * epact + 22 * weekday) // 451) + 114, 31)
+    easter = dt.date(year, month, day_index + 1)
+    return (date - easter).days not in {-3, -2, 1, 39, 50}
+
+
+def previous_oslo_session(date):
+    date -= dt.timedelta(days=1)
+    while not oslo_session(date):
+        date -= dt.timedelta(days=1)
+    return date
+
+
+def oslo_auction_close(symbol, quote, now):
+    """Return the reporting date and price set by a completed Oslo auction."""
+    if not symbol.endswith('.OL') or quote.get('currency') != 'NOK':
+        return None
+    stamp, price = quote.get('asof'), quote.get('price')
+    observed = quote.get('fetched', stamp)
+    if not (finite(stamp) and finite(observed) and stamp <= observed <= now
+            and finite(price) and price > 0):
+        return None
+    local = dt.datetime.fromtimestamp(stamp, OSLO)
+    # The auction sets the close before trading-at-last ends at 16:30.
+    if local.time() >= dt.time(16, 25) and oslo_session(local.date()):
+        return local.date(), price
+    return None
+
+
+def completed_session_close(symbol, quote, source_date, now):
+    """Prefer a published daily bar over eligible closing-auction evidence."""
+    if symbol == 'NOK=X':
+        close = dt.datetime.combine(source_date + dt.timedelta(days=1), dt.time.min, OSLO).timestamp()
+    else:
+        close = quote.get('regular_session_end')
+        if not finite(close) or dt.datetime.fromtimestamp(close, OSLO).date() != source_date:
+            zone, closing = (NEW_YORK, dt.time(16)) if quote.get('currency') == 'USD' else (OSLO, dt.time(16, 30))
+            close = dt.datetime.combine(source_date, closing, zone).timestamp()
+    observed = quote.get('fetched', quote.get('asof'))
+    if finite(observed) and close <= observed <= now:
+        for bar in reversed(quote.get('history', [])):
+            stamp, value = bar.get('time'), bar.get('account_close')
+            if (finite(stamp) and stamp <= observed
+                and dt.datetime.fromtimestamp(stamp, OSLO).date() == source_date
+                and finite(value) and value > 0):
+                return value
+    auction = oslo_auction_close(symbol, quote, now)
+    if auction:
+        auction_date, closing_price = auction
+        if auction_date == source_date:
+            return closing_price
+    return None
+
+
+def portfolio_performance(snapshot, baseline, events, now):
+    """Measure Today and the calendar week on the same ledger and price basis."""
+    local_now = dt.datetime.fromtimestamp(now, OSLO)
+    date = local_now.date()
+    opening = dt.datetime.combine(date, dt.time(9), OSLO).timestamp()
+
+    def session_quote(quote, symbol):
+        stamp = quote.get('asof')
+        value = quote.get('price')
+        if symbol == 'NOK=X':
+            first = dt.datetime.combine(date, dt.time.min, OSLO).timestamp()
+        elif quote.get('currency') == 'USD':
+            first = dt.datetime.combine(date, dt.time(9, 30), NEW_YORK).timestamp()
+        else:
+            first = opening
+        return finite(stamp) and first <= stamp <= now and finite(value) and value > 0
+
+    quotes = dict(snapshot['quotes'])
+    held_symbols = []
+    for row in snapshot['positions']:
+        symbol = pf.canonical(row['symbol'], row['currency'])
+        quotes.setdefault(symbol, quotes.get(row['symbol'], {}))
+        if row['shares'] > 0:
+            held_symbols.append(symbol)
+
+    # Allow the initial quote to arrive during the opening publication window.
+    # Once a held security or the benchmark quotes, identify any missing inputs.
+    has_session_quote = any(session_quote(quotes.get(symbol, {}), symbol)
+                            for symbol in [*held_symbols, 'OSEBX.OL'])
+    live = (oslo_session(date) and now >= opening and
+            (not held_symbols or has_session_quote or now >= opening + 15 * 60))
+    session_date = date if live else previous_oslo_session(date)
+    week_start = date - dt.timedelta(days=6)
+    week_end = date if live or not oslo_session(date) else date - dt.timedelta(days=1)
+
+    def quote_day(timestamp):
+        return dt.datetime.fromtimestamp(timestamp, OSLO).date()
+
+    def price(symbol, currency, report_date, latest, coverage):
+        quote = quotes.get(symbol, {})
+        source_date = report_date if oslo_session(report_date) else previous_oslo_session(report_date)
+        if quote.get('currency') == currency:
+            use_close = not latest or (currency == 'NOK' and symbol.endswith('.OL'))
+            if use_close and quote.get('account_history_version') == 1:
+                value = completed_session_close(symbol, quote, source_date, now)
+                if value is not None:
+                    return value
+            if latest and session_quote(quote, symbol):
+                return quote['price']
+        if coverage is not None:
+            coverage.append(f'{symbol}: missing {"session quote" if latest else "close"} on {source_date}.')
+        return None
+
+    def nok_price(symbol, currency, report_date, coverage):
+        latest = live and report_date == date
+        asset = price(symbol, currency, report_date, latest, coverage)
+        fx = price('NOK=X', 'NOK', report_date, latest, coverage) if currency == 'USD' else 1
+        return asset * fx if asset is not None and fx is not None else None
+
+    def provider_splits(symbol, start, end):
+        ratios = {}
+        for action in quotes.get(symbol, {}).get('events', []):
+            if action.get('kind') == 'split':
+                action_date = quote_day(action['time'])
+                if start < action_date <= end:
+                    ratios[action_date] = ratios.get(action_date, 1.) * action['ratio']
+        return ratios
+
+    def measure(dates):
+        prior, end = dates[0], dates[-1]
+        result = {'date': end.isoformat(), 'previous_date': prior.isoformat(), 'live': live,
+                  'coverage': [], 'holdings': [], 'opening_nok': None, 'ending_nok': None,
+                  'change_nok': None, 'change_pct': None, 'net_external_nok': None, 'curve': []}
+        coverage = result['coverage']
+        opening = prior.isoformat()
+        since_prior = sorted((e for e in events if e['date'] > opening), key=event_order)
+        reconciled = (baseline and baseline['cutoff_date'] <= opening)
+        if not reconciled:
+            coverage.append('Account performance needs a verified or reconstructed opening before the period.')
+        try:
+            holdings = positions_map(snapshot['positions'])
+            cash = snapshot['manual_portfolio_preferences']['cash_nok']
+            if any(e.get('currency') != 'NOK' or not finite(e.get('net_cash')) or
+                   e['type'] not in {'buy', 'sell', 'split', 'deposit', 'withdrawal', 'dividend', 'interest', 'fee', 'cash_adjustment'}
+                   for e in since_prior):
+                raise ValueError('Unsupported ledger activity in the measurement period.')
+            for event in reversed(since_prior):
+                apply_event(holdings, event, reverse=True)
+                cash -= event['net_cash']
+        except (ValueError, KeyError, TypeError) as error:
+            coverage.append(str(error))
+            return result
+
+        external = 0.
+        linked = 1.
+        previous_value = None
+        curve = []
+        opening_prices = {}
+        unmatched_splits = set()
+        pending = iter(since_prior)
+        event = next(pending, None)
+        for report_date in dates:
+            external_today = 0.
+            ledger_splits = {}
+            held_before = {symbol for symbol, row in holdings.items() if row['shares'] > 0}
+            while event and event['date'] <= report_date.isoformat():
+                if event['type'] in ('deposit', 'withdrawal'):
+                    external_today += event['net_cash']
+                if event['type'] == 'split':
+                    ratios = ledger_splits.setdefault(pf.canonical(event['symbol']), {})
+                    action_date = dt.date.fromisoformat(event['date'])
+                    ratios[action_date] = ratios.get(action_date, 1.) * event['split_ratio']
+                apply_event(holdings, event)
+                cash += event['net_cash']
+                event = next(pending, None)
+            external += external_today
+            held = {symbol for symbol, row in holdings.items() if row['shares'] > 0}
+            if report_date != prior:
+                for symbol in held_before | held:
+                    provider = provider_splits(symbol, previous_date, report_date)
+                    ledger = ledger_splits.get(symbol, {})
+                    for action_date in provider.keys() | ledger.keys():
+                        if not math.isclose(ledger.get(action_date, 1.), provider.get(action_date, 1.)):
+                            unmatched_splits.add(symbol)
+                            coverage.append(f'{symbol}: provider and ledger splits need reconciliation.')
+            prices = {symbol: nok_price(symbol, holdings[symbol]['currency'], report_date, coverage)
+                      for symbol in sorted(held)}
+            if report_date == prior:
+                opening_prices = prices
+            value = (cash + sum(holdings[symbol]['shares'] * price for symbol, price in prices.items())
+                     if all(price is not None for price in prices.values()) else None)
+            if report_date != prior:
+                if (linked is not None and previous_value is not None and previous_value > 0
+                    and value is not None and value >= external_today):
+                    linked *= (value - external_today) / previous_value
+                else:
+                    linked = None
+            curve.append({'date': report_date.isoformat(), 'value_nok': value,
+                          'adjusted_value_nok': value - external if value is not None else None})
+            previous_value = value
+            previous_date = report_date
+
+        if reconciled:
+            result['net_external_nok'] = external
+        for symbol, after in prices.items():
+            before = opening_prices.get(symbol)
+            if symbol not in opening_prices:
+                before = nok_price(symbol, holdings[symbol]['currency'], prior, None)
+            split_factor = math.prod(provider_splits(symbol, prior, end).values())
+            comparable = before / split_factor if before is not None else None
+            change = after - comparable if symbol not in unmatched_splits and comparable and after is not None else None
+            result['holdings'].append({'symbol': symbol, 'change_nok': change,
+                                       'change_pct': change / comparable * 100 if change is not None else None})
+        if reconciled and not coverage:
+            begin = curve[0]['adjusted_value_nok']
+            change = value - begin - external
+            percent = None
+            if linked is not None:
+                percent = change / begin * 100 if len(dates) == 2 else (linked - 1) * 100
+            result.update(opening_nok=begin, ending_nok=value, change_nok=change,
+                          change_pct=percent, curve=curve)
+        result['coverage'] = list(dict.fromkeys(coverage))
+        return result
+
+    prior = previous_oslo_session(session_date)
+    today = measure((prior, session_date))
+    week_prior = week_start - dt.timedelta(days=1)
+    days = [week_prior + dt.timedelta(days=i) for i in range((week_end - week_prior).days + 1)]
+    week = measure(days)
+    week.update(window_start=week_start.isoformat(), window_end=date.isoformat(),
+                closed_dates=[d.isoformat() for d in days[1:] if not oslo_session(d)])
+    return today, week
 
 
 def view(snapshot,baseline,events,now=None,allow_prior_close=False):
@@ -156,6 +441,8 @@ def view(snapshot,baseline,events,now=None,allow_prior_close=False):
             baseline={'cutoff_date':cutoff,
                       'opening_cash_nok':profile.get('cash_nok',0)-sum(e.get('net_cash',0) for e in events if e.get('date','')>cutoff)}
             estimated_opening=True
+    out['current_holdings_value_history']=current_holdings_value_history(snapshot,now)
+    out['today'], out['last_7_days'] = portfolio_performance(snapshot,baseline,events,now)
     def block(reason):
         if reason not in out['coverage']:out['coverage'].append(reason)
     if not baseline:
@@ -164,7 +451,7 @@ def view(snapshot,baseline,events,now=None,allow_prior_close=False):
     if cutoff>=yesterday:
         block('At least one completed UTC day after the verified opening cutoff is required.');return out
     selected=sorted((e for e in events if e['date']>cutoff),key=event_order)
-    if any(e.get('currency')!='NOK' or e['type'] not in ('buy','sell','split','deposit','withdrawal','dividend','interest','fee')
+    if any(e.get('currency')!='NOK' or e['type'] not in ('buy','sell','split','deposit','withdrawal','dividend','interest','fee','cash_adjustment')
            or not finite(e.get('net_cash')) for e in selected):
         block('Unsupported transaction currency/type or nonfinite cash amount prevents a complete account calculation.');return out
     try:
@@ -198,7 +485,31 @@ def view(snapshot,baseline,events,now=None,allow_prior_close=False):
         if q.get('account_history_version')!=1:
             prices[s]={};block(s+': refresh market data to store the separate account-valuation price basis.');continue
         prices[s]={day(p['time']):p['account_close'] for p in q.get('history',[]) if finite(p.get('account_close')) and p['account_close']>0 and day(p['time'])<=yesterday}
-        splits[s]={day(e['time']):e['ratio'] for e in q.get('events',[]) if e.get('kind')=='split' and finite(e.get('ratio')) and e['ratio']>0}
+        observed = q.get('fetched', q.get('asof'))
+        if expected_currency == 'NOK' and s.endswith('.OL') and finite(observed):
+            # The fetch day's bar may still be provisional. The latest quote
+            # can also fill a pending close from an earlier Oslo session.
+            if observed > now:
+                prices[s].clear()
+            else:
+                session_dates = {dt.datetime.fromtimestamp(observed, OSLO).date()}
+                auction = oslo_auction_close(s, q, now)
+                if auction:
+                    auction_date, _ = auction
+                    session_dates.add(auction_date)
+                for source_date in session_dates:
+                    source_day = source_date.isoformat()
+                    if source_day <= yesterday:
+                        close = completed_session_close(s, q, source_date, now)
+                        if close is None:
+                            prices[s].pop(source_day, None)
+                        else:
+                            prices[s][source_day] = close
+        splits[s]={}
+        for action in q.get('events',[]):
+            if action.get('kind')=='split' and finite(action.get('ratio')) and action['ratio']>0:
+                action_date=day(action['time'])
+                splits[s][action_date]=splits[s].get(action_date,1.)*action['ratio']
     end=yesterday
     for s in active+(['NOK=X'] if any(historical[s]['currency']=='USD' for s in active) else []):
         if not prices.get(s):block(s+': account price history is unavailable.');continue
@@ -216,13 +527,25 @@ def view(snapshot,baseline,events,now=None,allow_prior_close=False):
     out['reported_fees_nok']=sum(abs(e['net_cash']) if e['type']=='fee' else e['fee'] if finite(e.get('fee')) else 0 for e in selected) # informational; never deducted again
     groups={}
     for e in selected:groups.setdefault(e['date'],[]).append(e)
-    def price(s,date):
-        if date in prices.get(s,{}):return prices[s][date],False
-        earlier=[d for d in prices.get(s,{}) if d<date]
+    def price(s,date,currency):
+        closes=prices.get(s,{})
+        if date in closes:return closes[date],False
+        report_date=dt.date.fromisoformat(date)
+        if currency=='NOK' and s.endswith('.OL') and not oslo_session(report_date):
+            session=previous_oslo_session(report_date).isoformat()
+            provider_split=any(session<d<=date for d in splits.get(s,{}))
+            ledger_split=any(session<e['date']<=date and e['type']=='split' and
+                             pf.canonical(e['symbol'])==s for e in selected)
+            if provider_split or ledger_split:
+                block(s+': split between the last Oslo session and '+date+' prevents a comparable close.')
+                return None,False
+            if session in closes:return closes[session],False
+        earlier=[d for d in closes if d<date]
         if allow_prior_close and earlier:
             previous=max(earlier)
             if (dt.date.fromisoformat(date)-dt.date.fromisoformat(previous)).days<=4:return prices[s][previous],True
         block(s+': missing exact-date account close on '+date+'.');return None,False
+    chart_values=[];chart_basis_valid=True
     for date in sorted(calendar):
         rows=groups.get(date,[]);external=sum(e['net_cash'] for e in rows if e['type'] in ('deposit','withdrawal'))
         for s,p in holdings.items():
@@ -231,6 +554,7 @@ def view(snapshot,baseline,events,now=None,allow_prior_close=False):
             ledger_ratio=math.prod(ledger_ratios) if ledger_ratios else None
             if p['shares']>1e-10 and (provider_ratio is not None or ledger_ratio is not None) and (provider_ratio is None or ledger_ratio is None or abs(provider_ratio-ledger_ratio)>1e-8):
                 block(s+': provider/ledger split on '+date+' needs an explicitly matching recorded ratio.')
+                chart_basis_valid=False
         for e in rows:
             if e['type']=='sell':
                 p=holdings.get(pf.canonical(e['symbol']))
@@ -243,12 +567,13 @@ def view(snapshot,baseline,events,now=None,allow_prior_close=False):
         value=cash;carried=False;valid=True
         for s,p in holdings.items():
             if p['shares']<=1e-10:continue
-            close,was_carried=price(s,date);carried|=was_carried
+            close,was_carried=price(s,date,p['currency']);carried|=was_carried
             fx=1.
-            if p['currency']=='USD':fx,fx_carried=price('NOK=X',date);carried|=fx_carried
+            if p['currency']=='USD':fx,fx_carried=price('NOK=X',date,'NOK');carried|=fx_carried
             elif p['currency']!='NOK':block(s+': unsupported valuation currency.');valid=False
             if close is None or fx is None:valid=False
             else:value+=p['shares']*close*fx
+        chart_values.append({'date':date,'value_nok':value if valid and chart_basis_valid else None})
         if not valid:continue
         if curve:
             previous=curve[-1]['value_nok']
@@ -258,7 +583,9 @@ def view(snapshot,baseline,events,now=None,allow_prior_close=False):
         curve.append({'date':date,'time':dt.datetime.fromisoformat(date).replace(tzinfo=dt.timezone.utc).timestamp(),
                       'value_nok':value,'cash_nok':cash,'external_cash_nok':external,'close':linked if linked_valid else None,'prior_close_used':carried})
     if out['coverage'] or not curve or curve[0]['date']!=cutoff or curve[-1]['date']!=end:
-        out['coverage']=out['coverage'][:25];return out
+        out['coverage']=out['coverage'][:25]
+        out['chart_value_history']=chart_values
+        return out
     start_value=curve[0]['value_nok'];end_value=curve[-1]['value_nok'];net=sum(v for d,v in flows)
     pnl=end_value-start_value-net;duration=(dt.date.fromisoformat(end)-dt.date.fromisoformat(cutoff)).days
     weighted=start_value+sum((dt.date.fromisoformat(end)-dt.date.fromisoformat(d)).days/duration*v for d,v in flows)

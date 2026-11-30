@@ -5,9 +5,9 @@ Commands in this reference run from the repository root.
 
 A local Oslo stock research dashboard for a long-term investor using Nordnet Norway. You place every trade yourself. Python 3.10+; no Python dependencies or paid AI API.
 
-For **automatic Oracle + GitHub Pages deployment on every push**, see [GITHUB-DEPLOY.md](../GITHUB-DEPLOY.md).
+For **automatic Oracle + GitHub Pages deployment on every push**, see [GITHUB-DEPLOY.md](deployment/GITHUB-DEPLOY.md).
 
-For the Oracle Ubuntu server installer, private SSH access, and optional password-protected HTTPS hosting, see [DEPLOY.md](../DEPLOY.md).
+For the Oracle Ubuntu server installer, private SSH access, and optional password-protected HTTPS hosting, see [DEPLOY.md](deployment/DEPLOY.md).
 
 ## Open the app
 
@@ -21,7 +21,7 @@ The background worker starts with the app, refreshes quotes, builds recommendati
 
 ## Broad scan, top 20 and interactive charts
 
-- The default scan covers **180 Oslo tickers**, from a dated 26 October 2026 listing snapshot, rather than the earlier 34-name sample. It is a broad subset, not a complete/live exchange directory. [Snapshot source](https://stockanalysis.com/list/oslo-bors/). Settings accept up to 500 tickers. Older settings migrate to the broader default while retaining custom Oslo symbols and portfolio records.
+- The default scan covers **290 Oslo tickers** from the 27 November 2026 listing snapshot. [Snapshot source](https://stockanalysis.com/list/oslo-bors/). Settings accept up to 500 tickers. Older settings migrate to the broader default while retaining custom Oslo symbols and portfolio records.
 - Every stock with sufficient fresh history gets five technical analyses: Trend, Momentum, Risk, Timing and Liquidity. The default view shows up to 20 eligible stocks by weighted overall score. If fewer qualify, it shows fewer; it never fills missing places with illiquid or unpriced stocks.
 - Sort any view by an individual component, search names/tickers, switch to all stocks or holdings, and open **Explore** for the full breakdown and reasons. The top 20 contains only stocks passing the complete entry policy. Sorting by another component reorders that same selection. Other analysed stocks retain diagnostic component scores without entry ranks.
 
@@ -233,27 +233,41 @@ After manual edits, restart the service. `GET /api/email` exposes only configura
 
 ## Research workspace and expanded diagnostics
 
-The dashboard has four workspaces: **Overview**, **Research**, **Portfolio**, and
-**Strategy lab**. Overview separates its mixed priority reviews from up to three
-buying candidates taken from the current shared-budget trade plan. Candidates
-follow the existing technical, quote freshness, holdings, cash, purchase fee,
-sector, reserve and reconciliation checks; no eligible candidate is hidden behind
-a placeholder. Each candidate links to its Research analysis. Overview groups
-these lists with email, issuer notices and methodology. Portfolio groups holdings,
-allocation and transaction reconciliation.
+Signed-in visits open **Portfolio**. Choose **Candidates** from the same navigation
+to see up to five qualifying buys in shared-budget trade-plan order. Each idea explains
+which limits its sizing meets and links to its Research analysis. A valid empty list
+has its own state, separate from stale research and missing sizing evidence.
+**Keep or switch** compares the current portfolio with a single reviewed sale
+and the highest-ranked purchase that can use its net proceeds. It shows both
+orders, entered fee assumptions, cash and reserve weight, and the affected
+company and sector weights. The candidate must need funding to meet
+the buy rules, and both orders must leave the portfolio within the configured
+limits. The comparison uses current quotes and excludes taxes. Missing fee
+or sizing inputs can make the comparison unavailable.
+**Overview** groups priority reviews with email, issuer notices and methodology.
 Legacy hashes such as `#fit`, `#activity` and `#announcements` still open the
 appropriate workspace and expand their section.
+
+Portfolio opens on Today’s performance for recorded holdings and cash. The chart compares
+the previous Oslo session close with the latest session quotes. Before quotes arrive
+or on scheduled closures it shows the last completed session when priced, with a
+coverage warning for missing open-session quotes. The chart shows the change between
+those two valuations. Account P&L includes booked dividends and fees through net
+broker cash and separates deposits and withdrawals. The return percentage assumes
+end-of-day external cash flows. Holding movements use the same share count at both
+prices and translate USD holdings with dated USD/NOK. Missing prices and splits
+can withhold the comparison.
 
 Overview leads with a NOK valuation of recorded cash and held assets using the latest
 stored provider quotes, with the reporting date and quote timestamp shown. It is a quote
 valuation, not a live broker balance. The latest stored quote remains visible when a
 refresh has not produced a newer value, with its timestamp shown. Session movement uses
-the latest stored session prices and is withheld when a same-day ledger event has unknown
-intraday timing. Account return includes recorded deposits and withdrawals. When verified
-opening history is unavailable, the overview estimates a start from the oldest shared
-stored price date and reconstructs opening holdings and cash from current records and
-recorded transactions. Such a result is marked estimated; missing earlier activity can
-affect it. Dates end at the last completed priced day.
+the latest stored session prices and is withheld when recorded transactions make the
+comparison unreliable. Account return includes recorded deposits and withdrawals. When
+verified opening history is unavailable, the overview estimates a start from the oldest
+shared stored price date and reconstructs opening holdings and cash from current records
+and recorded transactions. Such a result is marked estimated; missing earlier or
+unrecorded activity can affect it. Dates end at the last completed priced day.
 
 Research retains the existing five-component ranking and entry/exit policy.
 Additional diagnostics do **not** alter rankings, share quantities or email rules.
@@ -435,10 +449,29 @@ state means SMTP accepted the message; inbox delivery cannot be established from
 
 Portfolio distinguishes **Account performance** from the existing current-weight
 historical proxy. Account P&L uses opening holdings, imported dated events, actual
-net broker cash and dated prices. If no verified opening exists, the overview can
-estimate an opening from the oldest shared stored price date and recorded transactions.
-The proxy remains a hypothetical daily rebalanced portfolio and is never substituted.
+net broker cash and dated prices. If no verified opening exists, the overview estimates
+an opening from the oldest shared stored price date and recorded transactions. The proxy
+remains a hypothetical daily rebalanced portfolio and is never substituted.
 
+- **Today’s performance** uses Europe/Oslo reporting dates. During a regular Oslo
+  session it compares the latest same-session quotes with the previous scheduled
+  close. On scheduled closures and before the first quote during the 15-minute
+  opening publication window, it shows the dated last completed session. After the
+  window, or once a held security or the Oslo benchmark quotes, missing session
+  quotes or required closes leave a coverage gap. The chart
+  shows the two measured endpoints. Its ending value excludes net deposits and
+  withdrawals. The percentage applies the day-end cash-flow convention. Net
+  dividends and fees are included in the ledger cash movement. Holding price changes
+  are per share in NOK, use dated FX, and adjust for matched splits.
+- **Last 7 days** covers seven Oslo calendar dates including today, with a
+  starting valuation at the preceding close. Before the first session quote
+  during the opening publication window, the chart ends on the latest valuation
+  date. On scheduled closures the chart uses prior closing prices and includes
+  ledger activity on its recorded date. Missing required prices on open sessions
+  leave a coverage gap. The chart deducts cumulative net deposits and withdrawals
+  from account value. The percentage links daily returns using the same day-end
+  cash-flow convention as Today, and holding movements use the same per-share NOK
+  basis.
 - A verified opening plus recorded events provides the strongest result. The overview
   does not require manual reconciliation: it estimates an opening from current holdings,
   cash and recorded events when a verified opening is absent or no longer matches.
@@ -449,6 +482,10 @@ The proxy remains a hypothetical daily rebalanced portfolio and is never substit
   reversing accepted post-cutoff events from reconciled current holdings. They cannot
   reliably recover historical average costs across closed/reopened positions; realised
   book P&L stays unavailable rather than inventing a basis.
+- Completed-session and full-history valuation can use a dated Oslo
+  closing-auction quote while the daily bar is pending. The published daily bar
+  takes precedence when available. Full history still ends at the last eligible
+  completed day.
 - Valuation uses a separate account-close field. Yahoo's split-adjusted-only close is
   restored to historical share units using sourced split ratios that have taken effect
   by the quote's own date. Dividend-adjusted research closes are never used to value

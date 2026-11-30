@@ -12,6 +12,9 @@
     "holdings-import.js",
     "trade-plan.js",
     "ledger.js",
+    "lightweight-charts.js",
+    "workspace-charts.js",
+    "account-performance.js",
     "daily.js",
     "advice.js",
     "explorer.js",
@@ -21,12 +24,12 @@
     "validation-view.js",
     "system-status.js",
     "chart-tools.js",
-    "account-performance.js",
     "archive-view.js",
     "bootstrap.js"
   ],
   "styles": [
-    "style.css"
+    "style.css",
+    "workspace.css"
   ],
   "images": [
     "favicon.svg"

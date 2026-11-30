@@ -4,6 +4,7 @@ import math
 import re
 import sqlite3
 import time
+import traceback
 from datetime import datetime, timezone
 import threading
 import os
@@ -12,28 +13,29 @@ import hmac
 import base64
 import binascii
 import secrets
-import research
-import research_worker
-import decision_policy
-import fundamentals
-import announcements
-import validation
-import portfolio_fit
-import holdings_import
-import trade_plan
-import transactions
-import company_data
-import advice_state
-import daily_board
-import email_alerts
-import portfolio_risk
-import financial_analysis
-import stock_summary
-import system_status
-import research_archive
-import account_performance
-import ui_assets
-import release_info
+import sys
+from northstar import research
+from northstar import research_worker
+from northstar import decision_policy
+from northstar import fundamentals
+from northstar import announcements
+from northstar import validation
+from northstar import portfolio_fit
+from northstar import holdings_import
+from northstar import trade_plan
+from northstar import transactions
+from northstar import company_data
+from northstar import advice_state
+from northstar import daily_board
+from northstar import email_alerts
+from northstar import portfolio_risk
+from northstar import financial_analysis
+from northstar import stock_summary
+from northstar import system_status
+from northstar import research_archive
+from northstar import account_performance
+from northstar import ui_assets
+from northstar import release_info
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.request import Request, urlopen
@@ -60,18 +62,34 @@ def request_origin_allowed(origin, host):
     pages = os.environ.get('NORTHSTAR_PAGES_ORIGIN')
     return not origin or origin == allowed or bool(pages and origin == pages)
 
+def bearer_digest(authorization):
+    if authorization and authorization.startswith('Bearer '):
+        return hashlib.sha256(authorization[7:].encode()).hexdigest()
+    return ''
+
+
 def api_authorized(authorization):
     expected = os.environ.get('NORTHSTAR_ACCESS_KEY_HASH')
     if not expected:
         return not os.environ.get('NORTHSTAR_PAGES_ORIGIN')
-    if not authorization or not authorization.startswith('Bearer '):
+    digest = bearer_digest(authorization)
+    if hmac.compare_digest(digest, expected):
+        return True
+    if not authorization or not authorization.startswith('Bearer ns-session-'):
         return False
-    digest = hashlib.sha256(authorization[7:].encode()).hexdigest()
-    return hmac.compare_digest(digest, expected)
+    with connect() as db:
+        return db.execute('SELECT 1 FROM remembered_sessions WHERE digest=? AND key_hash=?',
+                          (digest, expected)).fetchone() is not None
 
-def connect():
+
+def revoke_remembered_sessions():
+    with connect() as db:
+        db.execute('DELETE FROM remembered_sessions')
+
+
+def connect(*, timeout=5.0):
     DB.parent.mkdir(exist_ok=True)
-    db = sqlite3.connect(DB)
+    db = sqlite3.connect(DB, timeout=timeout)
     db.row_factory = sqlite3.Row
     research_archive.schema(db)
     db.execute('CREATE TABLE IF NOT EXISTS account_baselines (id INTEGER PRIMARY KEY AUTOINCREMENT,created REAL NOT NULL,cutoff_date TEXT NOT NULL,payload TEXT NOT NULL)')
@@ -81,6 +99,7 @@ def connect():
     if 'long_term' not in {r['name'] for r in db.execute('PRAGMA table_info(positions)')}:
         db.execute('ALTER TABLE positions ADD COLUMN long_term INTEGER NOT NULL DEFAULT 0')
     db.execute('CREATE TABLE IF NOT EXISTS quotes (symbol TEXT PRIMARY KEY, payload TEXT)')
+    db.execute('CREATE TABLE IF NOT EXISTS remembered_sessions (digest TEXT PRIMARY KEY, key_hash TEXT NOT NULL)')
     db.execute('CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, payload TEXT)')
     return db
 
@@ -89,8 +108,8 @@ def read_meta(key, default=None):
         row = db.execute('SELECT payload FROM metadata WHERE key=?', (key,)).fetchone()
     return json.loads(row['payload']) if row else default
 
-def write_meta(key, value):
-    with connect() as db:
+def write_meta(key, value, *, timeout=5.0):
+    with connect(timeout=timeout) as db:
         db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)', (key, json.dumps(value, allow_nan=False)))
         if key.startswith('fundamentals:') and value.get('series'):
             research_archive.capture(db,'financial',key.split(':',1)[1],value,source_asof=value.get('fetched'))
@@ -101,11 +120,11 @@ def write_meta(key, value):
 
 def settings():
     saved = read_meta('settings', {})
-    # Migrate the earlier US/large-cap screen once without changing holdings.
+    # Expand older scan lists while preserving saved Oslo symbols and holdings.
     if saved.get('market_scope') != research.SCOPE:
         extra = [s for s in saved.get('universe',[]) if re.fullmatch(r'[A-Z0-9][A-Z0-9\-]{0,16}\.OL',s)]
         saved = {k: v for k, v in saved.items() if k in ('model', 'llm_enabled', 'interval_minutes', 'min_turnover_nok')}
-        saved['universe'] = list(dict.fromkeys(research.DEFAULT_UNIVERSE + extra))[:500]
+        saved['universe'] = list(dict.fromkeys(extra + research.DEFAULT_UNIVERSE))[:500]
     return {**research.DEFAULT_SETTINGS, **saved}
 
 def save_settings(data):
@@ -162,6 +181,7 @@ def fetch_quote(symbol):
     # Unofficial public endpoint: errors are surfaced, never replaced with sample prices.
     url = 'https://query1.finance.yahoo.com/v8/finance/chart/' + quote(symbol, safe='') + '?range=5y&interval=1d&events=div%2Csplits'
     req = Request(url, headers={'User-Agent': 'Mozilla/5.0'})
+    observed = time.time()
     with urlopen(req, timeout=12) as response:
         result = json.load(response)['chart']['result'][0]
     meta = result['meta']
@@ -217,7 +237,8 @@ def fetch_quote(symbol):
             point['raw_close']=raw_close
             point['account_close']=raw_close*factor
     return {'price': price, 'currency': meta['currency'], 'asof': meta['regularMarketTime'],
-            'fetched': time.time(), 'source': 'Yahoo Finance (unofficial)',
+            'fetched': observed, 'source': 'Yahoo Finance (unofficial)',
+            'regular_session_end': ((meta.get('currentTradingPeriod') or {}).get('regular') or {}).get('end'),
             'history': history, 'history_basis': 'Dividend/split adjusted close' if adjusted else 'Provider daily close',
             'history_version':3,'events_version':1,'account_history_version':1,
             'account_price_basis':'Provider split-only close restored to historical share units using sourced split events; dividends not added.','events':sorted(events,key=lambda e:e['time']),
@@ -324,20 +345,36 @@ def announcement_view(symbol=None, scope='focus'):
                   progress=read_meta('announcements_progress'))
     return result
 
+def ledger_reconciliation(positions, profile, baseline, cash_check):
+    if cash_check.get('mismatch_active'):
+        return False
+    if baseline:
+        return baseline['fingerprint'] == transactions.fingerprint(positions, profile['cash_nok'])
+    return None
+
+
 def state(include_fundamentals=False):
     with connect() as db:
+        db.execute('BEGIN')
         result = {'positions': [dict(r) for r in db.execute('SELECT * FROM positions ORDER BY symbol')],
                 'quotes': {r['symbol']: json.loads(r['payload']) for r in db.execute('SELECT * FROM quotes')}}
+        metadata_filter = "key IN ('portfolio_preferences','signal_state','last_trades','ledger_state','broker_cash_check') OR key LIKE 'company:%'"
         if include_fundamentals:
-            result['fundamentals'] = {r['key'].split(':', 1)[1]: json.loads(r['payload']) for r in db.execute("SELECT key,payload FROM metadata WHERE key LIKE 'fundamentals:%'")}
-            result['announcements']=read_meta('announcements_feed',{})
-        result['companies']={r['key'].split(':',1)[1]:json.loads(r['payload']) for r in db.execute("SELECT key,payload FROM metadata WHERE key LIKE 'company:%'")}
-        result['manual_portfolio_preferences']=portfolio_fit.preferences(read_meta('portfolio_preferences',{}))
+            metadata_filter += " OR key LIKE 'fundamentals:%' OR key='announcements_feed'"
+        metadata = {r['key']: json.loads(r['payload']) for r in db.execute(
+            'SELECT key,payload FROM metadata WHERE ' + metadata_filter)}
+        if include_fundamentals:
+            result['fundamentals'] = {key.split(':', 1)[1]: value for key,value in metadata.items()
+                                      if key.startswith('fundamentals:')}
+            result['announcements']=metadata.get('announcements_feed',{})
+        result['companies']={key.split(':',1)[1]:value for key,value in metadata.items() if key.startswith('company:')}
+        result['manual_portfolio_preferences']=portfolio_fit.preferences(metadata.get('portfolio_preferences',{}))
         result['portfolio_preferences']=company_data.effective(result['manual_portfolio_preferences'],result['companies'])
-        result['signal_state']=read_meta('signal_state',{})
-        result['last_trades']=read_meta('last_trades',{})
-        baseline=read_meta('ledger_state')
-        result['ledger_reconciled']=(False if read_meta('broker_cash_check',{}).get('mismatch_active') else (baseline['fingerprint']==transactions.fingerprint(result['positions'],result['manual_portfolio_preferences']['cash_nok'])) if baseline else None)
+        result['signal_state']=metadata.get('signal_state',{})
+        result['last_trades']=metadata.get('last_trades',{})
+        baseline=metadata.get('ledger_state')
+        result['ledger_reconciled']=ledger_reconciliation(result['positions'], result['manual_portfolio_preferences'],
+                                                        baseline, metadata.get('broker_cash_check',{}))
         result['portfolio_context']=portfolio_fit.context(result,result['portfolio_preferences'])
         return result
 
@@ -447,8 +484,10 @@ def set_promoted_experiment_model(data):
     return {'promoted_model':read_meta('promoted_experiment_model')}
 
 
-def ledger_view():
-    snapshot=state();profile=snapshot['manual_portfolio_preferences'];baseline=read_meta('ledger_state')
+def ledger_view(snapshot=None):
+    if snapshot is None:
+        snapshot=state()
+    profile=snapshot['manual_portfolio_preferences'];baseline=read_meta('ledger_state')
     with connect() as db:
         transactions.schema(db)
         rows=[json.loads(r['payload']) for r in db.execute('SELECT payload FROM ledger_events ORDER BY date DESC,uid DESC LIMIT 200')]
@@ -457,6 +496,7 @@ def ledger_view():
     return {'initialized':bool(baseline),'reconciled':reconciled,'baseline':baseline,'cash_nok':profile['cash_nok'],
             'events':rows,'count':count,'broker_cash_check':read_meta('broker_cash_check'), 'holdings_import':read_meta('holdings_import_status'), 'method':'Net broker cash includes actual fees; the 79 NOK estimate is not charged again. '
             'Transactions on or before the opening snapshot date are history only. Later new events update shares, weighted-average cost and cash. '
+            'Manual overwrites of broker cash are recorded as dated cash adjustments. '
             'Same-day buys are booked before sales for weighted-average bookkeeping; this is not FIFO tax accounting. '
             'After a holdings CSV import or manual financial edit, reconcile by verifying holdings/cash and initializing a new snapshot.'}
 
@@ -533,6 +573,59 @@ def ledger_apply(data):
     return {'imported':result['imported'],'duplicates':result['duplicates']}
 
 
+def ledger_record_sale(data):
+    symbol=portfolio_fit.canonical(data.get('symbol'),'NOK')
+    shares=portfolio_fit.number(data.get('shares'),'Shares to sell',1e9)
+    price=portfolio_fit.number(data.get('price'),'Sale price per share',1e9)
+    fee=portfolio_fit.number(data.get('fee'),'Selling fee',10000)
+    if shares<=0 or price<=0:raise ValueError('Enter a positive share count and sale price.')
+    if not re.fullmatch(r'[A-Za-z0-9_-]{16,100}',str(data.get('request_id',''))):
+        raise ValueError('Sale request expired. Close the form and try again.')
+    sale_date=transactions.date(data.get('date',''))
+    if sale_date>datetime.now(timezone.utc).date().isoformat():raise ValueError('Sale date cannot be in the future.')
+    gross=shares*price
+    net_cash=gross-fee
+    if not math.isfinite(gross) or net_cash<=0:raise ValueError('Selling fee must be less than gross sale proceeds.')
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        def meta(key,default=None):
+            row=db.execute('SELECT payload FROM metadata WHERE key=?',(key,)).fetchone()
+            return json.loads(row['payload']) if row else default
+        profile=portfolio_fit.preferences(meta('portfolio_preferences',{}))
+        positions=[dict(r) for r in db.execute('SELECT * FROM positions ORDER BY symbol')]
+        baseline=meta('ledger_state')
+        if not baseline:raise ValueError('Initialize a verified holdings and cash snapshot in Activity & cash before recording a sale.')
+        cash_check=meta('broker_cash_check',{})
+        if cash_check.get('mismatch_active'):
+            raise ValueError('Broker cash does not match tracked cash. Compare the balances in Activity & cash before recording a sale.')
+        if baseline['fingerprint']!=transactions.fingerprint(positions,profile['cash_nok']):
+            raise ValueError('Holdings or cash changed since the opening snapshot. Reconcile them in Activity & cash before recording a sale.')
+        if not ledger_reconciliation(positions,profile,baseline,cash_check):
+            raise ValueError('Reconcile holdings and cash in Activity & cash before recording a sale.')
+        if sale_date<=baseline['cutoff_date']:
+            raise ValueError('Sale date must be after the opening snapshot cutoff ('+baseline['cutoff_date']+').')
+        held=[p for p in positions if p['currency']=='NOK' and portfolio_fit.canonical(p['symbol'],p['currency'])==symbol]
+        if len(held)!=1:raise ValueError('Select one existing NOK holding to record as sold.')
+        request_id=str(data['request_id'])
+        uid=hashlib.sha256(('manual-sale|'+request_id).encode()).hexdigest()
+        duplicate=db.execute('SELECT 1 FROM ledger_events WHERE uid=?',(uid,)).fetchone()
+        if not duplicate and shares>held[0]['shares']+1e-8:raise ValueError('Shares sold cannot exceed the current holding.')
+        row={'id':1,'uid':uid,'date':sale_date,'type':'sell','name':symbol,'symbol':symbol,
+             'quantity':shares,'net_cash':net_cash,'currency':'NOK','fee':fee,'error':None,
+             'broker_id_present':True}
+        result=transactions.apply(db,[row],[{'id':1,'symbol':symbol}],baseline,profile,positions)
+        last=meta('last_trades',{})
+        for s,t in result['last_trades'].items():last[s]=max(t,last.get(s,0))
+        for key,value in [('portfolio_preferences',result['profile']),('ledger_state',result['ledger']),('last_trades',last)]:
+            db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',(key,json.dumps(value,allow_nan=False)))
+        updated=[dict(p) for p in db.execute('SELECT * FROM positions ORDER BY symbol')]
+        remaining=sum(p['shares'] for p in updated if p['currency']=='NOK' and portfolio_fit.canonical(p['symbol'],p['currency'])==symbol)
+    if WORKER:WORKER.trigger()
+    return {'shares_sold':shares,'price':price,'gross_proceeds':gross,'fee':fee,'net_cash':net_cash,
+            'cash_nok':result['profile']['cash_nok'],'remaining_shares':remaining,
+            'imported':result['imported'],'duplicates':result['duplicates']}
+
+
 def broker_cash_check(data):
     reported=portfolio_fit.number(data.get('cash_nok'),'Broker cash',1e9)
     tracked=state()['manual_portfolio_preferences']['cash_nok']
@@ -542,14 +635,72 @@ def broker_cash_check(data):
     return result
 
 
+def ledger_overwrite_cash(data):
+    request_id=str(data.get('request_id',''))
+    if not re.fullmatch(r'[A-Za-z0-9_-]{16,100}',request_id):
+        raise ValueError('Cash overwrite request expired. Compare balances again.')
+    uid=hashlib.sha256(('cash-overwrite|'+request_id).encode()).hexdigest()
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        transactions.schema(db)
+        prior=db.execute('SELECT payload FROM ledger_events WHERE uid=?',(uid,)).fetchone()
+        if prior:
+            event=json.loads(prior['payload'])
+            profile_row=db.execute("SELECT payload FROM metadata WHERE key='portfolio_preferences'").fetchone()
+            profile=portfolio_fit.preferences(json.loads(profile_row['payload']) if profile_row else {})
+            return {'cash_nok':profile['cash_nok'],'adjustment_nok':event.get('net_cash',0),'duplicate':True}
+        check_row=db.execute("SELECT payload FROM metadata WHERE key='broker_cash_check'").fetchone()
+        if not check_row:raise ValueError('Compare tracked cash with Nordnet before overwriting it.')
+        check=json.loads(check_row['payload'])
+        reported=portfolio_fit.number(check.get('reported_cash'),'Nordnet cash',1e9)
+        profile_row=db.execute("SELECT payload FROM metadata WHERE key='portfolio_preferences'").fetchone()
+        profile=portfolio_fit.preferences(json.loads(profile_row['payload']) if profile_row else {})
+        positions=[dict(r) for r in db.execute('SELECT * FROM positions ORDER BY symbol')]
+        baseline_row=db.execute("SELECT payload FROM metadata WHERE key='ledger_state'").fetchone()
+        baseline=json.loads(baseline_row['payload']) if baseline_row else None
+        previous=profile['cash_nok'];adjustment=reported-previous
+        day=datetime.now(timezone.utc).date().isoformat()
+        if abs(adjustment)>.0000001:
+            event={'id':0,'uid':uid,'request_id':request_id,'date':day,'type':'cash_adjustment',
+                   'name':'Broker cash overwrite','symbol':'','quantity':0.,'net_cash':adjustment,
+                   'currency':'NOK','fee':None,'reported_cash_nok':reported}
+            db.execute('INSERT INTO ledger_events VALUES (?,?,?)',(uid,day,json.dumps(event,allow_nan=False)))
+        profile={**profile,'cash_nok':reported}
+        db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',('portfolio_preferences',json.dumps(profile,allow_nan=False)))
+        if baseline:
+            # An explicit broker-cash overwrite is a reconciliation of the current account
+            # state. Use today's holdings and cash as a new opening point so stale ledger
+            # fingerprints cannot continue to block sales and account calculations.
+            baseline={'cutoff_date':day,'created':time.time(),'opening_cash_nok':reported,
+                      'opening_positions':[{k:p[k] for k in ('symbol','currency','shares','cost')} for p in positions],
+                      'fingerprint':transactions.fingerprint(positions,reported)}
+            archived=dict(baseline)
+            cursor=db.execute('INSERT INTO account_baselines(created,cutoff_date,payload) VALUES (?,?,?)',
+                              (baseline['created'],day,json.dumps(archived,allow_nan=False)))
+            baseline['baseline_id']=cursor.lastrowid
+            db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',('ledger_state',json.dumps(baseline,allow_nan=False)))
+        db.execute("DELETE FROM metadata WHERE key='broker_cash_check'")
+    if WORKER:WORKER.trigger()
+    current=state()
+    return {'cash_nok':reported,'previous_cash_nok':previous,'adjustment_nok':adjustment,
+            'reconciled':current.get('ledger_reconciled') is True,'duplicate':False}
+
+
 def daily_view():
     snapshot=state(True);report=read_meta('report');plan=trade_plan.build(snapshot,report,snapshot['portfolio_preferences'])
-    result=daily_board.build(snapshot,report,plan,read_meta('announcements_feed'),ledger_view())
-    result['buy_candidates']=plan['buys'][:3]
-    result['buy_candidates_stale']=not decision_policy.current_report(report,time.time())
-    result['buy_candidate_warnings']=plan['warnings']
-    alerts=daily_board.merge_alerts(read_meta('dashboard_alerts',[]),result['reviews'])
-    write_meta('dashboard_alerts',alerts);result['alerts']=alerts
+    result=daily_board.build(snapshot,report,plan,read_meta('announcements_feed'),ledger_view(snapshot))
+    result.update(trade_plan.candidate_plan(snapshot, report, review_plan=plan))
+    saved_alerts = read_meta('dashboard_alerts', [])
+    alerts = daily_board.merge_alerts(saved_alerts, result['reviews'])
+    if alerts != saved_alerts:
+        try:
+            write_meta('dashboard_alerts', alerts, timeout=0.1)
+        except sqlite3.OperationalError as error:
+            if str(error) not in ('database is locked', 'database table is locked', 'database is busy'):
+                raise
+            # Another request can persist the current alerts once the writer finishes.
+            alerts = saved_alerts
+    result['alerts'] = alerts
     result['email']=email_worker().status()
     return result
 
@@ -559,7 +710,7 @@ def email_plan():
     snapshot=state(True)
     report=read_meta('report')
     plan=trade_plan.build(snapshot,report,snapshot['portfolio_preferences'])
-    alerts=daily_board.build(snapshot,report,plan,read_meta('announcements_feed'),ledger_view(),now)['reviews']
+    alerts=daily_board.build(snapshot,report,plan,read_meta('announcements_feed'),ledger_view(snapshot),now)['reviews']
     risk=portfolio_risk.view(snapshot,snapshot['portfolio_preferences'],now)
     quote_times=[q.get('asof') for p in snapshot['positions'] if p['shares']>0
                  for q in [trade_plan.quote_for(snapshot,portfolio_fit.canonical(p['symbol'],p['currency']))]
@@ -704,11 +855,25 @@ def archive_run(report,snapshot,config):
 
 
 def account_view(allow_prior_close=False):
-    snapshot=state()
     with connect() as db:
         transactions.schema(db)
-        events=[json.loads(r['payload']) for r in db.execute('SELECT payload FROM ledger_events ORDER BY date,uid')]
-    return account_performance.view(snapshot,read_meta('ledger_state'),events,allow_prior_close=allow_prior_close)
+        db.execute('BEGIN')
+        positions = [dict(row) for row in db.execute('SELECT * FROM positions ORDER BY symbol')]
+        quotes = {row['symbol']: json.loads(row['payload']) for row in db.execute('SELECT * FROM quotes')}
+        metadata = {row['key']: json.loads(row['payload']) for row in db.execute(
+            "SELECT * FROM metadata WHERE key IN ('portfolio_preferences', 'ledger_state', 'broker_cash_check')")}
+        events = [json.loads(row['payload']) for row in db.execute('SELECT payload FROM ledger_events ORDER BY date,uid')]
+    profile = portfolio_fit.preferences(metadata.get('portfolio_preferences', {}))
+    baseline = metadata.get('ledger_state')
+    reconciled = ledger_reconciliation(positions, profile, baseline, metadata.get('broker_cash_check', {}))
+    snapshot = {'positions': positions, 'quotes': quotes, 'manual_portfolio_preferences': profile,
+                'ledger_reconciled': reconciled}
+    result = account_performance.view(snapshot, baseline, events, allow_prior_close=allow_prior_close)
+    result['chart_purchases'] = [
+        {key: event.get(key) for key in ('date', 'symbol', 'currency', 'quantity', 'net_cash', 'fee')}
+        for event in events if event.get('type') == 'buy'
+    ]
+    return result
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -780,7 +945,16 @@ class Handler(BaseHTTPRequestHandler):
             if not row:
                 return self.send_json({'error':'History is not downloaded yet. Wait for the scan to finish.'},404)
             return self.send_json(json.loads(row['payload']))
-        if self.path == '/api/daily':return self.send_json(daily_view())
+        if self.path == '/api/daily':
+            try:
+                return self.send_json(daily_view())
+            except (BrokenPipeError, ConnectionResetError):
+                raise
+            except Exception as error:
+                frame = traceback.extract_tb(error.__traceback__)[-1]
+                print(f'Northstar daily failure {type(error).__name__} '
+                      f'{Path(frame.filename).name}:{frame.lineno}', file=sys.stderr, flush=True)
+                return self.send_json({'error': 'Portfolio reviews could not be generated.'}, 500)
         if self.path == '/api/email':return self.send_json(email_worker().status())
         if self.path == '/api/ledger':return self.send_json(ledger_view())
         if self.path == '/api/trade-plan':
@@ -838,7 +1012,12 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get('Origin')
         if not request_origin_allowed(origin, self.headers.get('Host', '')):
             return self.send_json({'error': 'Cross-origin request rejected.'}, 403)
-        if not api_authorized(self.headers.get('Authorization')):
+        authorization = self.headers.get('Authorization')
+        if self.path == '/api/session/remember':
+            expected = os.environ.get('NORTHSTAR_ACCESS_KEY_HASH')
+            if not expected or not hmac.compare_digest(bearer_digest(authorization), expected):
+                return self.send_json({'error': 'Enter your Northstar access key to remember this browser.'}, 401)
+        elif not api_authorized(authorization):
             return self.send_json({'error': 'Sign in with your Northstar access key.'}, 401)
         if self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
             return self.send_json({'error': 'JSON required.'}, 415)
@@ -849,17 +1028,32 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(length))
             if not isinstance(data, dict):
                 raise ValueError('JSON object required.')
+            if self.path == '/api/session/remember':
+                token = 'ns-session-' + secrets.token_urlsafe(32)
+                with connect() as db:
+                    db.execute('INSERT INTO remembered_sessions VALUES (?,?)',
+                               (bearer_digest('Bearer ' + token), expected))
+                return self.send_json({'token': token})
+            if self.path == '/api/session/sign-out':
+                with connect() as db:
+                    db.execute('DELETE FROM remembered_sessions WHERE digest=?', (bearer_digest(authorization),))
+                return self.send_json({'ok': True})
             if self.path == '/api/email/settings':
                 return self.send_json(email_worker().set_enabled(data.get('enabled')))
             elif self.path == '/api/email/test':
                 if not EMAIL_WORKER:
                     return self.send_json({'error':'Email worker is not started.'},503)
                 return self.send_json(EMAIL_WORKER.queue_test())
+            elif self.path == '/api/candidate-plan':
+                cash = portfolio_fit.number(data.get('cash_nok'), 'Available cash', 1e9)
+                return self.send_json(trade_plan.candidate_plan(state(True), read_meta('report'), cash))
             elif self.path == '/api/ledger/reconcile':return self.send_json(broker_cash_check(data))
             elif self.path == '/api/ledger/initialize':return self.send_json(ledger_initialize(data))
             elif self.path == '/api/ledger/inspect':return self.send_json(ledger_inspect(data))
             elif self.path == '/api/ledger/preview':return self.send_json(ledger_preview(data))
             elif self.path == '/api/ledger/apply':return self.send_json(ledger_apply(data))
+            elif self.path == '/api/ledger/cash-overwrite':return self.send_json(ledger_overwrite_cash(data))
+            elif self.path == '/api/ledger/sell':return self.send_json(ledger_record_sale(data))
             elif self.path == '/api/alerts/read':
                 ids=data.get('ids',[])
                 if not isinstance(ids,list):raise ValueError('Alert IDs must be a list.')
@@ -960,6 +1154,10 @@ def report_ready():
         EMAIL_WORKER.wake.set()
 
 if __name__ == '__main__':
+    if sys.argv[1:] == ['revoke-remembered-sessions']:
+        revoke_remembered_sessions()
+        print('Revoked all remembered browser sessions.')
+        sys.exit(0)
     connect().close()
     ANNOUNCEMENTS_WORKER = announcements.Worker(read_meta,write_meta,announcement_focus)
     COMPANY_WORKER=company_data.Worker(read_meta,write_meta,financial_symbols)

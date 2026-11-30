@@ -1,25 +1,62 @@
 /* Holdings notebook, editor and local export. Depends on app.js and ui-common.js. */
 const holdingSymbol = ({ symbol, currency }) =>
   currency === 'NOK' && !symbol.includes('.') ? symbol + '.OL' : symbol;
-let holdingAssessments = new Map();
+let holdingAdviceBySymbol = new Map();
+
+function holdingQuote(position, quotes) {
+  return quotes[holdingSymbol(position)] || quotes[position.symbol];
+}
+
+function renderHoldingAdvice(symbol, currency) {
+  const advice = holdingAdviceBySymbol.get(symbol);
+  if (!advice) return '<b>Insufficient data</b><small>No current holding advice.</small>';
+  const price =
+    advice.review_price == null
+      ? ''
+      : '<small>Saved review price: ' + esc(money(advice.review_price, currency)) + '</small>';
+  const sizing = advice.shares
+    ? '<small>Review ' +
+      esc(advice.shares) +
+      (advice.shares === 1 ? ' share' : ' shares') +
+      ' · ' +
+      advice.percent.toFixed(2) +
+      '% of holding</small>'
+    : advice.sizing_blocker
+    ? '<small>Sizing unavailable: ' + esc(advice.sizing_blocker) + '</small>'
+    : '';
+  return '<b>' + esc(advice.label) + '</b><small>' + esc(advice.reason) + '</small>' + price + sizing;
+}
+
+function updateHoldingAdvice(assessments) {
+  holdingAdviceBySymbol = new Map(assessments.map((a) => [a.position_symbol, a.advice]));
+  for (const cell of document.querySelectorAll('#holdings [data-holding-advice]')) {
+    cell.innerHTML = renderHoldingAdvice(cell.dataset.holdingAdvice, cell.dataset.currency);
+  }
+  if ($('#salePlanner').open) renderSalePlan();
+}
 
 function render() {
   const { positions, quotes } = state;
+  if (typeof loadPortfolioAnnouncements === 'function') loadPortfolioAnnouncements();
   const alerts = [],
     assessments = [];
   $('#holdings').innerHTML = positions.length
     ? positions
         .map((p) => {
-          const q = quotes[p.symbol],
+          const q = holdingQuote(p, quotes),
             valid = q && q.currency === p.currency;
           const gain = valid && p.cost > 0 ? (q.price / p.cost - 1) * 100 : null;
-          return `<tr><td><b>${esc(p.symbol)}</b><small>${
+          return `<tr><td><button type="button" class="holding-market-link" data-holding-market="${esc(p.symbol)}">${esc(p.symbol)}</button><small>${
             p.shares
               ? p.long_term
                 ? 'Long-term holding · keep under review'
                 : 'Holding'
               : 'Watchlist'
-          } · ${esc(p.currency)}</small></td><td>${p.shares}<small>${money(
+          } · ${esc(p.currency)}</small></td><td${
+            p.shares > 0
+              ? ` data-holding-advice="${esc(p.symbol)}" data-currency="${esc(p.currency)}"`
+              : ''
+          }>${p.shares > 0 ? renderHoldingAdvice(p.symbol, p.currency) : '—'}</td><td>${p.shares}<small>${money(
             p.cost,
             p.currency
           )}</small></td><td>${valid ? money(q.price, p.currency) : 'Unavailable'}<small>${
@@ -28,7 +65,7 @@ function render() {
                 ? 'Provider quote'
                 : 'Stale · excluded from total'
               : 'Refresh or check ticker/currency'
-          }</small></td><td class="${gain >= 0 ? 'positive' : 'negative'}">${
+          }</small></td><td class="${signedClass(gain)}">${
             gain === null ? '—' : gain.toFixed(2) + '%'
           }</td><td>${q ? esc(new Date(q.asof * 1000).toLocaleString()) : 'Not fetched'}<small>${
             q ? esc(q.source) : 'No data'
@@ -36,14 +73,14 @@ function render() {
             p.symbol
           )}">Edit</button> <button data-delete="${esc(p.symbol)}">Remove</button>${
             p.shares > 0
-              ? ` <button data-plan-sale="${esc(p.symbol)}" aria-label="Plan a sale for ${esc(p.symbol)}">Plan a sale</button>`
+              ? ` <button data-plan-sale="${esc(p.symbol)}" aria-label="Plan a sale for ${esc(p.symbol)}">Plan a sale</button>${p.currency === 'NOK' ? ` <button data-record-sale="${esc(p.symbol)}" aria-label="Record sold shares for ${esc(p.symbol)}">Sold…</button>` : ''}`
               : ''
           }</td></tr>`;
         })
         .join('')
-    : '<tr><td colspan="6">Your notebook is empty. Add your first holding or watchlist company.</td></tr>';
+    : '<tr><td colspan="7">Your notebook is empty. Add your first holding or watchlist company.</td></tr>';
   for (const p of positions) {
-    const q = quotes[p.symbol],
+    const q = holdingQuote(p, quotes),
       items = [];
     if (p.shares > 0 && p.long_term)
       items.push(
@@ -126,13 +163,13 @@ function render() {
 }
 function renderHoldingAssessments(assessments) {
   if (!$('#holdingAssessments') || !Array.isArray(assessments)) return;
-  holdingAssessments = new Map(assessments.map((a) => [a.symbol, a]));
-  if ($('#salePlanner').open) renderSalePlan();
+  updateHoldingAdvice(assessments);
+  const bySymbol = new Map(assessments.map((a) => [a.symbol, a]));
   $('#holdingAssessments').innerHTML =
     state.positions
       .map((p) => {
         const symbol = holdingSymbol(p);
-        const a = p.shares > 0 ? holdingAssessments.get(symbol) : null;
+        const a = p.shares > 0 ? bySymbol.get(symbol) : null;
         if (!p.shares)
           return `<article class="card"><h3>${esc(
             p.symbol
@@ -196,44 +233,17 @@ function renderHoldingAssessments(assessments) {
       })
       .join('') || '<p>No holdings or watchlist entries are recorded.</p>';
 }
-async function load() {
-  state = await api('state');
+async function reloadHoldings() {
+  updateHoldingAdvice([]);
+  await load();
+  await loadDaily();
+}
+
+async function load(connectedState) {
+  state = connectedState ?? await api('state');
   $('#accountStatus').textContent = 'Connected';
   render();
   if ($('#salePlanner').open) renderSalePlan();
-  renderGettingStarted();
-}
-function renderGettingStarted() {
-  if (!$('#gettingStarted')) return;
-  const held = state.positions.some((p) => p.shares > 0);
-  const tracked = state.positions.length > 0;
-  const priced =
-    tracked &&
-    state.positions.every(
-      (p) => fresh(state.quotes[p.symbol]) && state.quotes[p.symbol].currency === p.currency
-    );
-  const reconciled = state.ledger_reconciled === true;
-  const steps = [
-    [
-      tracked,
-      'Add a holding or watchlist company in Portfolio, or import your Nordnet holdings CSV.',
-    ],
-    [priced, 'Refresh market data and check the quote dates and currencies.'],
-    [
-      reconciled,
-      'For account returns, verify cash and an opening snapshot in Activity & cash. Import later transactions and reconcile with your broker.',
-    ],
-  ];
-  $('#gettingStarted').hidden = false;
-  $('#setupProgress').textContent =
-    reconciled && priced
-      ? 'Your records are ready for review. Check account-performance coverage in Portfolio.'
-      : held
-      ? 'Continue setting up your portfolio. Research is available while you do this.'
-      : 'Start with research or add your portfolio. You can use either independently.';
-  $('#setupChecklist').innerHTML = steps
-    .map(([done, text]) => '<li>' + (done ? '✓ Completed: ' : 'Next: ') + esc(text) + '</li>')
-    .join('');
 }
 function edit(
   p = {
@@ -275,21 +285,33 @@ $('#positionForm').onsubmit = async (e) => {
     await api('position', data);
     if (typeof clearWorkspaceUiFormState === 'function') clearWorkspaceUiFormState('positionForm');
     $('#editor').close();
-    await load();
+    await reloadHoldings();
   } catch (e) {
     $('#formError').textContent = e.message;
   }
 };
 $('#holdings').onclick = async (e) => {
+  const symbol = e.target.dataset.holdingMarket;
+  if (symbol) {
+    const panel = $('#holdingMarket');
+    panel.hidden = false;
+    await showWorkspaceStock(panel, symbol);
+    if ($('#portfolio').hidden) return;
+    panel.scrollIntoView({block:'start'});
+    panel.querySelector('.trading-plot')?.focus({preventScroll:true});
+    return;
+  }
   const editSymbol = e.target.dataset.edit,
     del = e.target.dataset.delete,
-    saleSymbol = e.target.dataset.planSale;
+    saleSymbol = e.target.dataset.planSale,
+    recordSaleSymbol = e.target.dataset.recordSale;
   if (saleSymbol) openSalePlanner(saleSymbol);
+  if (recordSaleSymbol) openRecordSale(recordSaleSymbol);
   if (editSymbol) edit(state.positions.find((p) => p.symbol === editSymbol));
   if (del && confirm(`Remove ${del} and its notes?`)) {
     try {
       await api('delete', { symbol: del });
-      await load();
+      await reloadHoldings();
     } catch (e) {
       $('#message').textContent = e.message;
     }
@@ -302,7 +324,7 @@ const positiveSaleNumber = (value) => Number.isFinite(value) && value > 0;
 function salePlannerInputs(position) {
   const { symbol, currency } = position;
   const canonical = holdingSymbol(position);
-  const quote = state.quotes[symbol] || state.quotes[canonical];
+  const quote = holdingQuote(position, state.quotes);
   const usableQuote = quote?.currency === currency && positiveSaleNumber(quote.price) ? quote : null;
   const fx = state.quotes['NOK=X'];
   const rate = currency === 'NOK' ? 1 : fx?.currency === 'NOK' && fresh(fx) ? fx.price : null;
@@ -318,7 +340,7 @@ function salePlannerInputs(position) {
     quote: usableQuote,
     weightPerShare,
     weight: weightPerShare === null ? null : holding?.weight_pct ?? null,
-    assessment: holdingAssessments.get(canonical),
+    assessment: holdingAdviceBySymbol.get(symbol),
     fee: fee === 0 ? 0 : fee == null || !rate ? null : fee / rate,
   };
 }
@@ -353,9 +375,8 @@ function renderSalePlan() {
   $('#saleCashCurrency').textContent = currency;
   $('#saleLimitCurrency').textContent = currency;
   $('#salePlannerTitle').textContent = 'Plan a sale for ' + symbol;
-  $('#salePlannerPolicy').textContent = assessment?.action
-    ? 'Current Northstar recommendation: ' + assessment.action +
-      (assessment.status === 'stale' ? ' · stale report' : '')
+  $('#salePlannerPolicy').textContent = assessment?.label
+    ? 'Current Northstar recommendation: ' + assessment.label + ' · ' + assessment.reason
     : 'Current Northstar recommendation unavailable.';
   $('#salePlannerQuote').textContent = quote
     ? 'Latest quote: ' + money(quote.price, currency) +
@@ -426,11 +447,16 @@ function renderSalePlan() {
     output.push('Estimated gross proceeds: ' + money(gross, currency) + '.');
     if (quantity && fee === null) {
       output.push('Selling fee unavailable. Net proceeds are unconfirmed.');
+      output.push('Gain/loss after selling fee unavailable until a sell fee is entered in Portfolio fit.');
       if (goal.value === 'cash') output.push('Shares are sized against gross proceeds.');
     }
     else {
       const saleFee = quantity ? fee : 0;
       output.push(`Estimated net proceeds: ${money(gross - saleFee, currency)} (${money(saleFee, currency)} selling fee).`);
+      if (quantity && Number.isFinite(position.cost) && position.cost > 0)
+        output.push(`Estimated gain/loss after selling fee: ${money(gross - saleFee - quantity * position.cost, currency)} versus saved average cost, before tax.`);
+      else if (quantity)
+        output.push('Gain/loss unavailable until a positive average cost is saved.');
     }
     if (shortfall !== null) output.push('Estimated cash shortfall: ' + money(shortfall, currency) + '.');
   }
@@ -439,6 +465,85 @@ function renderSalePlan() {
 salePlannerForm.addEventListener('input', renderSalePlan);
 salePlannerForm.addEventListener('submit', (event) => event.preventDefault());
 $('#closeSalePlanner').onclick = () => $('#salePlanner').close();
+
+let recordSaleSymbol = '', recordSaleRequestId = '';
+const recordSaleForm = $('#recordSaleForm');
+function recordSaleGuidance(message) {
+  if (message.includes('Broker cash does not match'))
+    return 'Compare your current available cash with the broker in Activity & cash. Import any missing transactions; the cash comparison does not change tracked cash.';
+  if (message.includes('Holdings or cash changed since'))
+    return 'Holdings or cash changed outside the ledger. In Activity & cash, import missing activity or verify all holdings and cash against your broker before setting a new opening snapshot. A new snapshot changes the performance start date.';
+  if (message.includes('Initialize a verified'))
+    return 'No opening snapshot is set. In Activity & cash, verify holdings and cash against your broker, then use them as the opening snapshot.';
+  if (message.includes('Sale date must be after the opening snapshot cutoff'))
+    return 'Choose a sale date after the cutoff shown in Activity & cash. Transactions on or before that date are treated as already included in the opening snapshot.';
+  return '';
+}
+function openRecordSale(symbol) {
+  const position=state.positions.find((item)=>item.symbol===symbol && item.shares>0 && item.currency==='NOK');
+  if(!position)return;
+  const keepDraft=recordSaleSymbol===symbol && recordSaleRequestId;
+  recordSaleSymbol=symbol;
+  if(!keepDraft){
+    recordSaleRequestId=crypto.randomUUID();
+    recordSaleForm.reset();
+    recordSaleForm.elements.date.value=new Date().toISOString().slice(0,10);
+    recordSaleForm.elements.selling_fee.value=state.portfolio_preferences?.sell_fee_nok ?? '';
+  }
+  recordSaleForm.elements.shares.max=position.shares;
+  $('#recordSaleTitle').textContent='Record a completed sale · '+symbol;
+  $('#recordSaleSharesHelp').textContent='Currently tracked: '+position.shares+' shares.';
+  const needsReconciliation=state.ledger_reconciled!==true;
+  $('#recordSaleMessage').textContent=needsReconciliation
+    ? state.ledger_reconciled===false
+      ? 'The ledger reports that tracked holdings or cash need reconciliation. Open Activity & cash to compare balances and review ledger activity.'
+      : 'An opening snapshot has not been initialized. Open Activity & cash to verify holdings and cash against your broker.'
+    : 'This records the completed sale in the ledger and adds sale proceeds after the fee to tracked cash. An opening snapshot is required.';
+  $('#recordSaleActivity').hidden=!needsReconciliation;
+  $('#recordSaleDialog').showModal();
+}
+recordSaleForm.onsubmit=async(event)=>{
+  event.preventDefault();
+  if(!recordSaleForm.reportValidity())return;
+  const submit=recordSaleForm.querySelector('[type="submit"]');
+  submit.disabled=true;
+  $('#recordSaleMessage').textContent='Recording sale…';
+  let data;
+  try{
+    data=await api('ledger/sell',{
+      symbol:recordSaleSymbol,
+      date:recordSaleForm.elements.date.value,
+      shares:Number(recordSaleForm.elements.shares.value),
+      price:Number(recordSaleForm.elements.price.value),
+      fee:Number(recordSaleForm.elements.selling_fee.value),
+      request_id:recordSaleRequestId,
+    });
+  }catch(error){
+    const guidance=recordSaleGuidance(error.message);
+    $('#recordSaleMessage').textContent=guidance ? error.message+' '+guidance : error.message;
+    $('#recordSaleActivity').hidden=!guidance;
+    submit.disabled=false;
+    return;
+  }
+  $('#recordSaleMessage').textContent='Recorded '+data.shares_sold+' shares. Net proceeds '+money(data.net_cash)+' added to cash; tracked cash is now '+money(data.cash_nok)+'. Remaining shares: '+data.remaining_shares+'.';
+  $('#message').textContent=$('#recordSaleMessage').textContent;
+  $('#recordSaleDialog').close();
+  recordSaleSymbol='';recordSaleRequestId='';recordSaleForm.reset();
+  submit.disabled=false;
+  await reloadHoldings();
+  if(typeof loadLedger==='function')await loadLedger();
+  if(typeof loadAccountPerformance==='function')loadAccountPerformance();
+  if(typeof loadQuantityPlan==='function')loadQuantityPlan();
+  if(typeof loadResearch==='function')await loadResearch();
+};
+$('#recordSaleActivity').onclick=()=>{
+  $('#recordSaleDialog').close();
+  openWorkspace('activity');
+};
+$('#closeRecordSale').onclick=()=>{
+  $('#recordSaleDialog').close();
+  recordSaleSymbol='';recordSaleRequestId='';recordSaleForm.reset();
+};
 $('#refresh').onclick = async () => {
   const b = $('#refresh');
   b.disabled = true;
@@ -446,7 +551,8 @@ $('#refresh').onclick = async () => {
   $('#message').textContent = 'Fetching quotes. This may take a moment.';
   try {
     const r = await api('refresh', {});
-    await load();
+    await reloadHoldings();
+    await refreshWorkspaceStockCharts();
     $('#message').textContent = r.errors.length
       ? r.errors.join('\n')
       : 'Refresh complete. Check provider timestamps before making a decision.';

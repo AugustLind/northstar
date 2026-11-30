@@ -1,8 +1,8 @@
 import copy
 import random
 import unittest
-import portfolio_fit as pf
-import trade_plan as tp
+from northstar import portfolio_fit as pf
+from northstar import trade_plan as tp
 
 NOW=1800000000
 
@@ -23,8 +23,71 @@ def snapshot(shares=0):
             'quotes':{'A':q(),'A.OL':q(),'B.OL':q(),'C.OL':q()}}
 
 class TradePlanTests(unittest.TestCase):
+    def test_holding_review_uses_canonical_quote_when_both_aliases_exist(self):
+        account=snapshot(10)
+        account['quotes']['A']['source']='old bare quote'
+        account['quotes']['A.OL']['source']='current Oslo quote'
+
+        review=self.plan(account)
+
+        self.assertEqual(review['holdings'][0]['quote_source'],'current Oslo quote')
+
     def plan(self,s=None,cards=None,p=None):
         return tp.build(s or snapshot(),{'generated':NOW,'policy_version':tp.policy.VERSION,'cards':cards if cards is not None else [card()]},p or profile(),NOW)
+
+    def test_candidate_preview_explains_best_evaluated_option_when_no_buy_qualifies(self):
+        account = {**snapshot(), 'portfolio_preferences': profile(max_buy_fee_pct=5)}
+        report = {'generated': NOW, 'policy_version': tp.policy.VERSION,
+                  'cards': [card(), {**card('C.OL', 2), 'rank_eligible': False}],
+                  'coverage': {'unavailable': 1}}
+        review = self.plan(account, report['cards'], account['portfolio_preferences'])
+        preview = tp.candidate_plan(account, report, cash=1000, review_plan=review)
+        self.assertEqual(preview['buy_candidates'], [])
+        self.assertEqual(preview['buy_candidate_watch']['symbol'], 'B.OL')
+        self.assertIn('purchase-fee limit', preview['buy_candidate_watch']['reason'])
+
+        report['cards'] = [{**card(), 'rank_eligible': False, 'action': 'Wait / watch',
+                            'reasons': ['The trend screen is not met.']}]
+        preview = tp.candidate_plan(account, report, cash=1000, review_plan=review)
+        self.assertEqual(preview['buy_candidate_watch']['reason'], 'The trend screen is not met.')
+
+        report['generated'] -= 2 * 86400
+        preview = tp.candidate_plan(account, report, cash=1000, review_plan=review)
+        self.assertIsNone(preview['buy_candidate_watch'])
+
+    def test_funded_switch_sizes_against_post_sale_cash_and_sector_capacity(self):
+        account = snapshot(10)
+        account['positions'][0]['above'] = 100
+        cards = [card(), {**card('A.OL', 2, 'Consider taking profits'), 'review_price': 100}]
+        report = {'generated': NOW, 'policy_version': tp.policy.VERSION, 'cards': cards}
+        for fee_limit, expected in ((5, 'feasible'), (4.99, 'none')):
+            with self.subTest(fee_limit=fee_limit):
+                account['portfolio_preferences'] = profile(
+                    cash_nok=0, max_sector_pct=50, review_sell_pct=70, buy_fee_nok=5,
+                    sell_fee_nok=0, max_buy_fee_pct=fee_limit,
+                    sectors={'A.OL': 'Energy', 'B.OL': 'Energy'},
+                )
+                review = self.plan(account, cards, account['portfolio_preferences'])
+                preview = tp.candidate_plan(account, report, review_plan=review)
+                self.assertEqual(preview['buy_candidates'], [])
+                switch = preview['funded_switch']
+                self.assertEqual(switch['status'], expected)
+                if expected == 'feasible':
+                    self.assertEqual((switch['sell_shares'], switch['buy_shares']), (7, 1))
+                    self.assertEqual(switch['switch_cash_nok'], 595)
+
+    def test_switch_respects_saved_reserve_with_hypothetical_cash(self):
+        account = snapshot(10)
+        account['positions'][0]['above'] = 100
+        account['portfolio_preferences'] = profile(
+            reserve_pct=76, review_sell_pct=70, buy_fee_nok=5, sell_fee_nok=0,
+        )
+        cards = [card(), {**card('A.OL', 2, 'Consider taking profits'), 'review_price': 100}]
+        report = {'generated': NOW, 'policy_version': tp.policy.VERSION, 'cards': cards}
+        review = self.plan(account, cards, account['portfolio_preferences'])
+        preview = tp.candidate_plan(account, report, cash=50, review_plan=review)
+
+        self.assertEqual(preview['funded_switch']['status'], 'none')
 
     def test_explicit_whole_shares_one_fixed_fee_and_shared_budget(self):
         v=self.plan(cards=[card(),card('C.OL',2)])
@@ -41,7 +104,8 @@ class TradePlanTests(unittest.TestCase):
 
     def test_entered_fee_assumptions_change_buy_and_sale_guidance(self):
         p=profile(buy_fee_nok=25,sell_fee_nok=12)
-        v=self.plan(snapshot(10),[card('A.OL',action='Consider taking profits'),card('B.OL',2)],p)
+        s=snapshot(10);s['positions'][0]['above']=100
+        v=self.plan(s,[{**card('A.OL',action='Consider taking profits'),'review_price':100},card('B.OL',2)],p)
         self.assertEqual(v['buys'][0]['fee_nok'],25)
         sale=next(r for r in v['holdings'] if r['symbol']=='A.OL')
         self.assertEqual(sale['gross_proceeds_nok'],300)
@@ -52,7 +116,7 @@ class TradePlanTests(unittest.TestCase):
 
     def test_sell_review_prices_use_basis_and_both_fee_assumptions(self):
         s=snapshot(10);s['positions'][0].update(cost=100,above=150)
-        s['quotes']['A']['source']='Independent quote fixture'
+        s['quotes']['A.OL']['source']='Independent quote fixture'
         v=self.plan(s,p=profile(buy_fee_nok=25,sell_fee_nok=12))
         row=v['holdings'][0]
         self.assertEqual(row['break_even_price'],103.7)
@@ -75,7 +139,8 @@ class TradePlanTests(unittest.TestCase):
         self.assertIsNone(row['break_even_price'])
         self.assertIn('sell-fee assumption',row['break_even_status'])
         s['quotes']['A']['asof']=NOW-5*86400
-        s['quotes']['A']['source']='Independent quote fixture'
+        s['quotes']['A.OL']['asof']=NOW-5*86400
+        s['quotes']['A.OL']['source']='Independent quote fixture'
         row=self.plan(s,p=profile(sell_fee_nok=12))['holdings'][0]
         self.assertIsNone(row['break_even_price'])
         self.assertIsNone(row['limit_reference_price'])
@@ -120,11 +185,12 @@ class TradePlanTests(unittest.TestCase):
         self.assertIsNone(v['cash_after_sell_scenario_nok'])
 
     def test_sale_never_exceeds_owned_and_zero_review_is_explicit(self):
-        s=snapshot(1)
-        v=self.plan(s,[card('A.OL',action='Review sell threshold')],profile(review_sell_pct=100))
+        s=snapshot(1);s['positions'][0].update(below=100,above=100)
+        v=self.plan(s,[{**card('A.OL',action='Review sell threshold'),'review_price':100}],profile(review_sell_pct=100))
         self.assertEqual(v['holdings'][0]['sell_shares'],1)
         self.assertEqual(v['holdings'][0]['remaining_shares'],0)
-        v=self.plan(s,[card('A.OL',action='Consider taking profits')],profile(review_sell_pct=0))
+        s['positions'][0]['below']=None
+        v=self.plan(s,[{**card('A.OL',action='Consider taking profits'),'review_price':100}],profile(review_sell_pct=0))
         self.assertEqual(v['holdings'][0]['sell_shares'],0)
         self.assertTrue(any('0%' in r for r in v['holdings'][0]['reasons']))
 
@@ -140,8 +206,8 @@ class TradePlanTests(unittest.TestCase):
         self.assertTrue(any('cash reserve' in reason for r in v['holdings'] for reason in r['reasons']))
 
     def test_stale_report_suppresses_signals_but_not_fresh_allocation_math(self):
-        s=snapshot(10);p=profile(cash_nok=0,max_stock_pct=60)
-        v=tp.build(s,{'generated':NOW-2*86400,'cards':[card('A.OL',action='Consider taking profits'),card()]},p,NOW)
+        s=snapshot(10);s['positions'][0]['above']=100;p=profile(cash_nok=0,max_stock_pct=60)
+        v=tp.build(s,{'generated':NOW-2*86400,'cards':[{**card('A.OL',action='Consider taking profits'),'review_price':100},card()]},p,NOW)
         self.assertEqual(v['buys'],[])
         self.assertEqual(v['holdings'][0]['sell_shares'],4)
         self.assertFalse(any('sale-review setting' in r for r in v['holdings'][0]['reasons']))
@@ -151,6 +217,7 @@ class TradePlanTests(unittest.TestCase):
         v=self.plan(s,p=profile(sectors={}))
         self.assertEqual(v['buys'],[])
         s['quotes']['A']['asof']-=5*86400
+        s['quotes']['A.OL']['asof']-=5*86400
         v=self.plan(s)
         self.assertIsNone(v['holdings'][0]['sell_shares'])
         self.assertEqual(v['buys'],[])
