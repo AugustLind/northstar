@@ -111,7 +111,8 @@ function portfolioPeriodTiles(period, returnBasis) {
     toolTile(
       'Investment performance',
       signedMoney(period.change_nok) + ' · ' + signedPercent(period.change_pct),
-      returnBasis
+      returnBasis,
+      signedClass(period.change_nok)
     ),
     toolTile(
       'Net external cash flow',
@@ -133,7 +134,7 @@ function holdingMovements(holdings) {
     : '';
 }
 
-const portfolioPeriodStatus = { today: '', week: '' };
+const portfolioPeriodStatus = { today: '' };
 function showPortfolioRefreshFailure(error, refreshErrors = []) {
   const failure = 'Refresh failed. ' + [error.message, ...refreshErrors].join(' ');
   for (const [period, status] of Object.entries(portfolioPeriodStatus)) {
@@ -145,10 +146,21 @@ function showPortfolioRefreshFailure(error, refreshErrors = []) {
 
 function renderToday(value, refreshErrors = []) {
   const today = value.today || {};
+  const week = value.last_7_days || {};
   const dateLabel = today.date
     ? (today.live ? 'Session ' : 'Last completed session ') + today.date + ' (Europe/Oslo)'
     : '';
-  portfolioPeriodStatus.today = [dateLabel, ...(today.coverage || []), ...refreshErrors]
+  const weekWindow = week.window_start
+    ? '7-day window ' + week.window_start + ' to ' + week.window_end + ' (Europe/Oslo)'
+    : '';
+  const weekLatest = week.date && week.date !== week.window_end
+    ? 'Latest 7-day valuation ' + week.date
+    : '';
+  const weekClosures = week.closed_dates?.length
+    ? 'Prior closes carried on ' + week.closed_dates.join(', ')
+    : '';
+  portfolioPeriodStatus.today = [dateLabel, ...(today.coverage || []), weekWindow, weekLatest,
+    weekClosures, ...(week.coverage || []), ...refreshErrors]
     .filter(Boolean)
     .join(' · ');
   $('#todayStatus').textContent = portfolioPeriodStatus.today;
@@ -157,63 +169,13 @@ function renderToday(value, refreshErrors = []) {
       'Current account value',
       value.current_value_nok == null ? 'Unavailable' : money(value.current_value_nok),
       'Recorded cash and holdings at provider quotes'
-    ) + portfolioPeriodTiles(today, 'Return assumes external cash flows occur at day end');
+    ) + portfolioPeriodTiles(today, 'Return assumes external cash flows occur at day end') +
+    toolTile(
+      '7-day change',
+      signedMoney(week.change_nok) + ' · ' + signedPercent(week.change_pct),
+      'Investment performance · net external cash flow ' + signedMoney(week.net_external_nok) +
+        ' · daily-linked return assumes end-of-day cash flows',
+      signedClass(week.change_nok)
+    );
   $('#todayHoldings').innerHTML = holdingMovements(today.holdings);
-}
-
-function renderLast7Days(week = {}, refreshErrors = [], currentHistory = []) {
-  const windowLabel = week.window_start
-    ? week.window_start + ' to ' + week.window_end + ' (Europe/Oslo)'
-    : '';
-  const latest =
-    week.date && week.date !== week.window_end ? 'Latest valuation date ' + week.date : '';
-  const closures =
-    week.curve?.length && week.closed_dates.length
-      ? 'Prior closes carried on ' + week.closed_dates.join(', ')
-      : '';
-  portfolioPeriodStatus.week = [
-    windowLabel,
-    latest,
-    closures,
-    ...(week.coverage || []),
-    ...refreshErrors,
-  ]
-    .filter(Boolean)
-    .join(' · ');
-  $('#weekStatus').textContent = portfolioPeriodStatus.week;
-  $('#weekMetrics').innerHTML = portfolioPeriodTiles(
-    week,
-    'Daily-linked return assumes external cash flows occur at day end'
-  );
-  renderWeeklyPerformanceChart(week, currentHistory);
-  $('#weekHoldings').innerHTML = holdingMovements(week.holdings);
-}
-
-function renderWeeklyPerformanceChart(period, currentHistory = []) {
-  const chart = $('#weekChart');
-  const curve = period.curve || [];
-  const actual = curve.filter(point=>Number.isFinite(Date.parse(point.date))&&Number.isFinite(point.adjusted_value_nok));
-  if (actual.length >= 2) {
-    chart.hidden = false;
-    plotWorkspaceChart(chart, {
-      title:'Investment value',
-      detail:'NOK · Excludes net external flows',
-      currency:'NOK',
-      points:actual.map(point=>({time:chartTime(point.date),value:point.adjusted_value_nok})),
-      days:8,
-    });
-    return;
-  }
-  const proxy = currentHistory
-    .filter(point=>Number.isFinite(Date.parse(point.date))&&Number.isFinite(point.value_nok))
-    .map(point=>({time:chartTime(point.date),value:point.value_nok}));
-  chart.hidden = proxy.length < 2;
-  if (chart.hidden) { clearWorkspaceChart(chart, ''); return; }
-  plotWorkspaceChart(chart, {
-    title:'Current holdings value (historical prices)',
-    detail:'NOK · Today’s share counts held constant; past trades and cash flows excluded',
-    currency:'NOK',
-    points:proxy,
-    days:8,
-  });
 }
