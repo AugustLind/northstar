@@ -40,9 +40,11 @@ setImmediate(async()=>{
  try{
  const savedPositions=vm.runInContext('state.positions',context);
  const savedQuotes=vm.runInContext('state.quotes',context);
- vm.runInContext("state.positions=[{symbol:'A',currency:'NOK',shares:1,cost:100,below:null,above:null}];state.quotes={'A':{price:200,currency:'NOK',asof:Date.now()/1000,source:'Bare source'},'A.OL':{price:100,currency:'NOK',asof:Date.now()/1000,source:'Canonical source'}};render()",context);
+ vm.runInContext("state.positions=[{symbol:'A',currency:'NOK',shares:1,cost:100,below:null,above:null}];state.quotes={'A':{price:200,currency:'NOK',asof:Date.now()/1000,source:'Bare source'},'A.OL':{price:100,currency:'NOK',asof:Date.now()/1000,source:'Canonical source'}};state.portfolio_context={complete:true,total_nok:1000,priced_holdings_nok:900,cash_nok:100};render()",context);
  assert(nodes['#holdings'].innerHTML.includes('Canonical source'));
  assert(!nodes['#holdings'].innerHTML.includes('Bare source'));
+ assert.notStrictEqual(nodes['#portfolioTotalValue'].textContent,'—');
+ assert(nodes['#portfolioValueStatus'].textContent.includes('currently priced stocks'));
  vm.runInContext('state.positions=restoredPositions;state.quotes=restoredQuotes;render()',Object.assign(context,{restoredPositions:savedPositions,restoredQuotes:savedQuotes}));
  await vm.runInContext('loadSystemStatus()',context);
  assert(nodes['#systemComponents'].innerHTML.includes('&lt;untrusted&gt;'));
