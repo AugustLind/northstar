@@ -134,7 +134,6 @@ class AdviceTests(unittest.TestCase):
         stale=daily.build(s,stale_report,stale_plan,{},None,NOW)['holding_assessments'][0]
         self.assertEqual(stale['status'],'stale')
         self.assertEqual(stale['action'],'Hold / monitor')
-
     def test_same_session_refresh_is_not_confirmation(self):
         report={'cards':[card()]};state=ads.observe(report,{},NOW)
         report['cards'][0]['asof']+=60

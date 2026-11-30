@@ -306,8 +306,9 @@ setImmediate(async()=>{
  assert(nodes['#portfolioReviewEntry'].innerHTML.includes('Review research status'));
  const ledgerReview={id:'ledger',kind:'ledger',title:'Reconcile holdings and cash',detail:'Verify ledger.'};
  vm.runInContext('renderDaily('+JSON.stringify({...dailyFixture,top3:[ledgerReview],reviews:[ledgerReview]})+')',context);
- assert(nodes['#portfolioReviewEntry'].innerHTML.includes('Review ledger'));
- assert(nodes['#portfolioReviewEntry'].innerHTML.includes('Account return uses available prices as an estimate'));
+ assert(!nodes['#dailyTop'].innerHTML.includes('Reconcile holdings and cash'));
+ assert(!nodes['#portfolioReviewEntry'].innerHTML.includes('Review ledger'));
+ assert(nodes['#portfolioReviewEntry'].innerHTML.includes('No actionable reviews'));
  vm.runInContext('renderDaily('+JSON.stringify(dailyFixture)+')',context);
  const onlineFetch=context.fetch;
  context.fetch=async()=>{throw Error('fixture disconnected')};
