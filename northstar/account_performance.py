@@ -424,28 +424,69 @@ def view(snapshot,baseline,events,now=None,allow_prior_close=False):
     out.update(current_summary(snapshot,now,events))
     estimated_opening=False
     if not baseline or snapshot.get('ledger_reconciled') is not True:
-        # Build an estimate from the oldest date covered for every current holding.
-        # Reverse recorded events from today's holdings/cash to form that opening.
-        quotes=snapshot.get('quotes',{});available=[]
+        # Start the estimate after the latest long gap in its required price history.
+        quotes=snapshot.get('quotes',{});positions=snapshot.get('positions',[])
         held=[p for p in snapshot.get('positions',[]) if p.get('shares',0)>0]
-        symbols=[pf.canonical(p['symbol'],p['currency']) for p in held]
-        if any(p['currency']=='USD' for p in held):symbols.append('NOK=X')
-        for symbol in symbols:
-            q=quotes.get(symbol) or next((quotes.get(p['symbol']) for p in held if pf.canonical(p['symbol'],p['currency'])==symbol),None)
-            dates=[day(point['time']) for point in (q or {}).get('history',[]) if q and q.get('account_history_version')==1 and finite(point.get('account_close')) and point['account_close']>0]
-            if not dates:available=[];break
-            available.append(set(dates))
-        common=set.intersection(*available) if available else set()
-        if common:
-            cutoff=min(common)
+        current_symbols={pf.canonical(p['symbol'],p['currency']) for p in held}
+        if any(p['currency']=='USD' for p in held):current_symbols.add('NOK=X')
+
+        def quote_dates(symbol):
+            q=quotes.get(symbol) or next((quotes.get(p['symbol']) for p in positions
+                if pf.canonical(p['symbol'],p['currency'])==symbol),None)
+            return sorted({day(point['time']) for point in (q or {}).get('history',[])
+                if q and q.get('account_history_version')==1 and finite(point.get('account_close'))
+                and point['account_close']>0})
+
+        def continuous_cutoff(symbols):
+            histories=[quote_dates(symbol) for symbol in sorted(symbols)]
+            if not histories or any(not history for history in histories):return None
+            common=set.intersection(*(set(history) for history in histories))
+            if not common:return None
+            floor='0001-01-01'
+            for history in histories:
+                start=history[0]
+                for previous,current in zip(history,history[1:]):
+                    if (dt.date.fromisoformat(current)-dt.date.fromisoformat(previous)).days>4:
+                        start=current
+                floor=max(floor,start)
+            return min((date for date in common if date>=floor),default=None)
+
+        cutoff=continuous_cutoff(current_symbols)
+        trade_events=[e for e in events if e.get('type') in ('buy','sell','split') and e.get('symbol')]
+        while cutoff:
+            required=current_symbols|{pf.canonical(e['symbol']) for e in trade_events if e['date']>cutoff}
+            updated=continuous_cutoff(required)
+            if not updated:cutoff=None;break
+            if updated<=cutoff:break
+            cutoff=updated
+        if cutoff:
             profile=snapshot.get('manual_portfolio_preferences',{})
             baseline={'cutoff_date':cutoff,
                       'opening_cash_nok':profile.get('cash_nok',0)-sum(e.get('net_cash',0) for e in events if e.get('date','')>cutoff)}
             estimated_opening=True
     out['current_holdings_value_history']=current_holdings_value_history(snapshot,now)
     out['today'], out['last_7_days'] = portfolio_performance(snapshot,baseline,events,now)
+    if out['today'].get('change_nok') is not None:
+        out['current_coverage']=[message for message in out.get('current_coverage',[])
+            if not message.startswith('Session movement needs stored prices')]
     def block(reason):
+        missing=': missing exact-date account close on '
+        if missing in reason:
+            symbol,date=reason.split(missing,1)
+            dates=missing_close_dates.setdefault(symbol,set())
+            dates.add(date.rstrip('.'))
+            return
         if reason not in out['coverage']:out['coverage'].append(reason)
+    missing_close_dates={}
+
+    def summarize_missing_closes():
+        for symbol,dates in sorted(missing_close_dates.items()):
+            ordered=sorted(dates)
+            if len(ordered)==1:
+                message=f'{symbol}: missing exact-date account close on {ordered[0]}.'
+            else:
+                message=f'{symbol}: missing exact-date account closes on {len(ordered)} dates, from {ordered[0]} to {ordered[-1]}.'
+            if message not in out['coverage']:out['coverage'].append(message)
     if not baseline:
         block('Account return is unavailable because no shared historical price date is stored.');return out
     cutoff=baseline['cutoff_date'];today=day(now);yesterday=(dt.date.fromisoformat(today)-dt.timedelta(days=1)).isoformat()
@@ -515,7 +556,8 @@ def view(snapshot,baseline,events,now=None,allow_prior_close=False):
     for s in active+(['NOK=X'] if any(historical[s]['currency']=='USD' for s in active) else []):
         if not prices.get(s):block(s+': account price history is unavailable.');continue
         end=min(end,max(prices[s]))
-    if out['coverage']:return out
+    if out['coverage']:
+        summarize_missing_closes();return out
     if end<=cutoff:block('Opening cutoff is outside available account price history.');return out
     out.update({'from':cutoff,'to':end})
     selected=[e for e in selected if e['date']<=end]
@@ -583,6 +625,7 @@ def view(snapshot,baseline,events,now=None,allow_prior_close=False):
         if carried:out['carried_valuations']+=1
         curve.append({'date':date,'time':dt.datetime.fromisoformat(date).replace(tzinfo=dt.timezone.utc).timestamp(),
                       'value_nok':value,'cash_nok':cash,'external_cash_nok':external,'close':linked if linked_valid else None,'prior_close_used':carried})
+    summarize_missing_closes()
     if out['coverage'] or not curve or curve[0]['date']!=cutoff or curve[-1]['date']!=end:
         out['coverage']=out['coverage'][:25]
         out['chart_value_history']=chart_values
@@ -596,5 +639,6 @@ def view(snapshot,baseline,events,now=None,allow_prior_close=False):
         realized_trade_pnl_nok=realized if realized_valid and 'opening_positions' in baseline else None)
     if not linked_valid:out['coverage'].append('Daily linking is undefined for zero prior capital or incompatible end-of-day cash-flow timing; NOK P&L remains measurable.')
     if out['carried_valuations']:out['coverage'].append('Prior closes were explicitly allowed (at most four calendar days). Returns are estimates across those valuations.')
-    if estimated_opening:out['coverage'].append('Estimated account return starts at the oldest shared stored price date. Starting holdings and cash are reconstructed from current records and recorded transactions; earlier or unrecorded activity may be missing.')
+    if estimated_opening:out['coverage'].append('Estimated account return starts after the latest long gap in shared stored prices. Starting holdings and cash are reconstructed from current records and recorded transactions; earlier or unrecorded activity may be missing.')
+    summarize_missing_closes()
     return out

@@ -21,6 +21,33 @@ def setup(events,prices,opening_shares=10,opening_cash=100,opening_cost=10,legac
     return snapshot,baseline
 
 class AccountPerformanceTests(unittest.TestCase):
+    def test_estimated_return_starts_after_the_latest_long_history_gap(self):
+        prices=quote([('2025-01-01',10),('2025-01-10',11),('2025-01-11',12),('2025-01-12',12)])
+        prices.update(price=12,asof=stamp('2025-01-13'),fetched=stamp('2025-01-13'))
+        snapshot={'ledger_reconciled':False,'positions':[{'symbol':'A.OL','currency':'NOK','shares':2}],
+                  'quotes':{'A.OL':prices},'manual_portfolio_preferences':{'cash_nok':100}}
+
+        value=ap.view(snapshot,None,[],stamp('2025-01-15'),allow_prior_close=True)
+
+        self.assertEqual(value['status'],'estimated')
+        self.assertEqual(value['from'],'2025-01-10')
+        self.assertEqual(value['investment_pnl_nok'],2)
+
+    def test_missing_close_coverage_is_grouped_by_holding(self):
+        a=quote([('2025-01-06',10),('2025-01-07',10),('2025-01-08',10),('2025-01-09',10),('2025-01-10',10)])
+        b=quote([('2025-01-06',10),('2025-01-08',10),('2025-01-10',10)])
+        for prices in (a,b):prices.update(price=10,asof=stamp('2025-01-13'))
+        snapshot={'ledger_reconciled':False,
+                  'positions':[{'symbol':'A.OL','currency':'NOK','shares':1},
+                               {'symbol':'B.OL','currency':'NOK','shares':1}],
+                  'quotes':{'A.OL':a,'B.OL':b},'manual_portfolio_preferences':{'cash_nok':0}}
+
+        value=ap.view(snapshot,None,[],stamp('2025-01-14'))
+
+        self.assertEqual(value['status'],'unavailable')
+        self.assertIn('B.OL: missing exact-date account closes on 2 dates, from 2025-01-07 to 2025-01-09.',value['coverage'])
+        self.assertFalse(any('missing exact-date account close on' in reason for reason in value['coverage']))
+
     def test_legacy_holding_uses_the_same_canonical_quote_for_value_and_sizing(self):
         snapshot={'positions':[{'symbol':'A','currency':'NOK','shares':10}],
                   'quotes':{'A.OL':{'price':100,'currency':'NOK','asof':NOW},

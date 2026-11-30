@@ -110,9 +110,9 @@ function reviewPresentationFor(review) {
       label: 'Review annual evidence',
     },
     ledger: {
-      category: 'ledger / reconciliation blocker',
+      category: 'LEDGER RECORDS',
       action: 'ledger',
-      label: 'Open reconciliation',
+      label: 'Review ledger',
     },
     announcement: { category: 'issuer notice', action: 'stock', label: 'Review company' },
     calendar: { category: 'issuer date', action: 'stock', label: 'Review company' },
@@ -230,7 +230,9 @@ function renderDaily(v) {
   $('#portfolioReviewEntry').innerHTML =
     '<p>' +
     (blocker
-      ? 'Resolve the current data or reconciliation blocker before relying on portfolio sizing or account results.'
+      ? blocker.kind === 'ledger'
+        ? 'Account return uses available prices as an estimate. Verify holdings and cash to establish a trusted ledger return and support transaction-based sizing.'
+        : 'Resolve the current data blocker before relying on portfolio sizing or account results.'
       : v.reviews.length
       ? 'Review the prioritized items and their linked evidence. Each prompt has a specific evidence type.'
       : 'No actionable reviews are available after a successful load. Check coverage above before relying on this quiet state.') +
@@ -238,7 +240,7 @@ function renderDaily(v) {
     blockerAction +
     '">' +
     (blockerAction === 'ledger'
-      ? 'Fix reconciliation'
+      ? 'Review ledger'
       : blockerAction === 'research'
       ? 'Review research status'
       : blockerAction === 'freshness'

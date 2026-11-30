@@ -264,8 +264,8 @@ valuation, not a live broker balance. The latest stored quote remains visible wh
 refresh has not produced a newer value, with its timestamp shown. Session movement uses
 the latest stored session prices and is withheld when recorded transactions make the
 comparison unreliable. Account return includes recorded deposits and withdrawals. When
-verified opening history is unavailable, the overview estimates a start from the oldest
-shared stored price date and reconstructs opening holdings and cash from current records
+verified opening history is unavailable, the overview estimates a start after the latest
+long gap in shared stored prices and reconstructs opening holdings and cash from current records
 and recorded transactions. Such a result is marked estimated; missing earlier or
 unrecorded activity can affect it. Dates end at the last completed priced day.
 
@@ -473,8 +473,9 @@ remains a hypothetical daily rebalanced portfolio and is never substituted.
   cash-flow convention as Today, and holding movements use the same per-share NOK
   basis.
 - A verified opening plus recorded events provides the strongest result. The overview
-  does not require manual reconciliation: it estimates an opening from current holdings,
-  cash and recorded events when a verified opening is absent or no longer matches.
+  does not require manual reconciliation: it estimates an opening after the latest long
+  gap in shared stored prices, using current holdings, cash and recorded events when a
+  verified opening is absent or no longer matches.
   Unknown transfers, missing trades, unsupported currencies or unrecorded activity can
   make that estimate incomplete.
 - New verified openings save quantities and weighted-average cost bases, plus an
