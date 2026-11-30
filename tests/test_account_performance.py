@@ -127,6 +127,23 @@ class AccountPerformanceTests(unittest.TestCase):
         self.assertEqual(today['change_nok'], 10)
         self.assertEqual(today['coverage'], [])
 
+    def test_incomplete_live_quotes_fall_back_to_latest_fully_priced_session(self):
+        current=quote([('2025-01-02',10),('2025-01-03',11)])
+        current.update(price=12,asof=stamp('2025-01-06T16:00'),fetched=stamp('2025-01-06T16:00'))
+        delayed=quote([('2025-01-02',20),('2025-01-03',21)])
+        delayed.update(price=21,asof=stamp('2025-01-03T16:00'),fetched=stamp('2025-01-03T16:00'))
+        snapshot,baseline=setup([],current,opening_shares=10,opening_cash=100)
+        snapshot['positions'].append({'symbol':'B.OL','currency':'NOK','shares':10,'cost':10})
+        snapshot['quotes']['B.OL']=delayed
+        baseline['opening_positions'].append({'symbol':'B.OL','currency':'NOK','shares':10,'cost':10})
+
+        today=ap.view(snapshot,baseline,[],stamp('2025-01-06T16:00'))['today']
+
+        self.assertEqual(today['date'],'2025-01-03')
+        self.assertFalse(today['live'])
+        self.assertEqual(today['change_nok'],20)
+        self.assertEqual(today['coverage'],[])
+
     def test_oslo_closing_auction_quote_fills_pending_daily_bar(self):
         prices = quote([(date, 10) for date in ('2026-11-19', '2026-11-20', '2026-11-23', '2026-11-24')]
                        + [('2026-11-25', 11)])
@@ -210,8 +227,10 @@ class AccountPerformanceTests(unittest.TestCase):
         now = stamp('2025-01-06T14:32')
 
         today = ap.view(snapshot, baseline, [], now)['today']
+        self.assertEqual(today['date'], '2025-01-03')
+        self.assertFalse(today['live'])
         self.assertIsNone(today['change_nok'])
-        self.assertIn('US: missing session quote on 2025-01-06.', today['coverage'])
+        self.assertIn('US: missing close on 2025-01-02.', today['coverage'])
 
         prices['asof'] = stamp('2025-01-06T14:30')
         today = ap.view(snapshot, baseline, [], now)['today']
