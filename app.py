@@ -688,7 +688,7 @@ def ledger_overwrite_cash(data):
 
 def daily_view():
     snapshot=state(True);report=read_meta('report');plan=trade_plan.build(snapshot,report,snapshot['portfolio_preferences'])
-    result=daily_board.build(snapshot,report,plan,read_meta('announcements_feed'),ledger_view(snapshot))
+    result=daily_board.build(snapshot,report,plan,read_meta('announcements_feed'))
     result.update(trade_plan.candidate_plan(snapshot, report, review_plan=plan))
     saved_alerts = read_meta('dashboard_alerts', [])
     alerts = daily_board.merge_alerts(saved_alerts, result['reviews'])
@@ -747,7 +747,7 @@ def email_plan():
     snapshot=state(True)
     report=read_meta('report')
     plan=trade_plan.build(snapshot,report,snapshot['portfolio_preferences'])
-    alerts=daily_board.build(snapshot,report,plan,read_meta('announcements_feed'),ledger_view(snapshot),now)['reviews']
+    alerts=daily_board.build(snapshot,report,plan,read_meta('announcements_feed'),now)['reviews']
     risk=portfolio_risk.view(snapshot,snapshot['portfolio_preferences'],now)
     quote_times=[q.get('asof') for p in snapshot['positions'] if p['shares']>0
                  for q in [trade_plan.quote_for(snapshot,portfolio_fit.canonical(p['symbol'],p['currency']))]

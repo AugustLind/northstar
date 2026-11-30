@@ -33,7 +33,7 @@ def holding_advice(sale):
             'reason':sale['technical_review_blocker'] or 'No current technical assessment.'}
 
 
-def build(snapshot,report,plan,feed,ledger=None,now=None):
+def build(snapshot,report,plan,feed,now=None):
     now=time.time() if now is None else now
     held={pf.canonical(p['symbol'],p['currency']) for p in snapshot['positions'] if p['shares']>0}
     reviews=[]
@@ -42,11 +42,6 @@ def build(snapshot,report,plan,feed,ledger=None,now=None):
                         'detail':detail,'kind':kind,'review_type':review_type,'symbol':symbol,'url':url,'source_asof':source_asof,'observed':now})
     for symbol in snapshot['portfolio_context']['missing']:
         add('missing:'+symbol,100,'Refresh '+symbol+' before sizing trades','Current portfolio valuation is incomplete.','data',symbol)
-    if ledger and not ledger.get('reconciled',True):
-        detail=('Verify holdings and cash to replace estimated performance with a verified ledger return and support transaction-based sizing.'
-                if ledger.get('initialized') else
-                'Initialize a verified opening to replace estimated performance with a ledger return and support transaction-based sizing.')
-        add('ledger-mismatch',100,'Reconcile holdings and cash' if ledger.get('initialized') else 'Initialize transaction tracking',detail,'ledger')
     changes=(report or {}).get('recommendation_changes',[])
     changed={(r['symbol'],r['direction']):r for r in changes}
     for row in plan['holdings']:
@@ -122,7 +117,8 @@ def build(snapshot,report,plan,feed,ledger=None,now=None):
 
 def merge_alerts(old,reviews,now=None):
     now=time.time() if now is None else now
-    by_id={a['id']:dict(a) for a in (old or []) if now-a.get('first_seen',now)<30*86400}
+    by_id={a['id']:dict(a) for a in (old or [])
+           if a.get('kind')!='ledger' and now-a.get('first_seen',now)<30*86400}
     for r in reviews:
         if r['id'] not in by_id:by_id[r['id']]={**r,'first_seen':now,'read':False}
         else:by_id[r['id']].update({**r,'read':by_id[r['id']].get('read',False)})

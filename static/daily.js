@@ -109,11 +109,6 @@ function reviewPresentationFor(review) {
       action: 'stock',
       label: 'Review annual evidence',
     },
-    ledger: {
-      category: 'LEDGER RECORDS',
-      action: 'ledger',
-      label: 'Review ledger',
-    },
     announcement: { category: 'issuer notice', action: 'stock', label: 'Review company' },
     calendar: { category: 'issuer date', action: 'stock', label: 'Review company' },
     purchase: { category: 'purchase plan review', action: 'stock', label: 'Review company' },
@@ -159,14 +154,13 @@ function renderDaily(v) {
     ' stocks analysed · Announcement feed ' +
     v.announcement_status +
     '.';
+  const actionableReviews = v.reviews.filter((r) => r.kind !== 'ledger');
   const visibleReviews = Array.from(
     new Map(
-      v.top3
+      v.top3.filter((r) => r.kind !== 'ledger')
         .concat(
-          v.reviews.filter(
-            (r) =>
-              r.kind === 'ledger' ||
-              /^Refresh .* before sizing trades|^Refresh the market report/.test(r.title)
+          actionableReviews.filter((r) =>
+            /^Refresh .* before sizing trades|^Refresh the market report/.test(r.title)
           )
         )
         .map((r) => [r.id, r])
@@ -213,35 +207,27 @@ function renderDaily(v) {
         })
         .join('')
     : '<p>No actionable review is currently generated. This is based on the successfully loaded review rules and available evidence; it is not a recommendation to buy or hold.</p>';
-  const blocker =
-    v.reviews.find((r) => r.kind === 'ledger') ||
-    v.reviews.find(
-      (r) =>
-        r.kind === 'data' &&
-        /^Refresh .* before sizing trades|^Refresh the market report/.test(r.title)
-    );
+  const blocker = actionableReviews.find(
+    (r) =>
+      r.kind === 'data' &&
+      /^Refresh .* before sizing trades|^Refresh the market report/.test(r.title)
+  );
   const blockerAction = !blocker
     ? 'portfolio'
-    : blocker.kind === 'ledger'
-    ? 'ledger'
     : blocker.title === 'Refresh the market report'
     ? 'research'
     : 'freshness';
   $('#portfolioReviewEntry').innerHTML =
     '<p>' +
     (blocker
-      ? blocker.kind === 'ledger'
-        ? 'Account return uses available prices as an estimate. Verify holdings and cash to establish a trusted ledger return and support transaction-based sizing.'
-        : 'Resolve the current data blocker before relying on portfolio sizing or account results.'
-      : v.reviews.length
+      ? 'Resolve the current data blocker before relying on portfolio sizing or account results.'
+      : actionableReviews.length
       ? 'Review the prioritized items and their linked evidence. Each prompt has a specific evidence type.'
       : 'No actionable reviews are available after a successful load. Check coverage above before relying on this quiet state.') +
     '</p><button type="button" data-review-action="' +
     blockerAction +
     '">' +
-    (blockerAction === 'ledger'
-      ? 'Review ledger'
-      : blockerAction === 'research'
+    (blockerAction === 'research'
       ? 'Review research status'
       : blockerAction === 'freshness'
       ? 'Refresh market data'
