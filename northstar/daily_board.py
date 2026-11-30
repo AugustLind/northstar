@@ -33,7 +33,7 @@ def holding_advice(sale):
             'reason':sale['technical_review_blocker'] or 'No current technical assessment.'}
 
 
-def build(snapshot,report,plan,feed,now=None):
+def build(snapshot,report,plan,feed,ledger=None,now=None):
     now=time.time() if now is None else now
     held={pf.canonical(p['symbol'],p['currency']) for p in snapshot['positions'] if p['shares']>0}
     reviews=[]

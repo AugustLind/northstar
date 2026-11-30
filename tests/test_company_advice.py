@@ -56,7 +56,7 @@ class AdviceTests(unittest.TestCase):
         snapshot.update(portfolio_preferences=preferences,
                         portfolio_context=pf.context(snapshot,preferences,now))
         plan=tp.build(snapshot,report,preferences,now)
-        return daily.build(snapshot,report,plan,{},now)['holding_assessments'][0]['advice']
+        return daily.build(snapshot,report,plan,{},None,now)['holding_assessments'][0]['advice']
 
     def test_saved_price_change_requires_fresh_confirmation_sessions(self):
         s=snapshot(10)
@@ -125,13 +125,13 @@ class AdviceTests(unittest.TestCase):
         held=card('A.OL',1,'Hold / monitor');held['reasons']=['Existing technical screen reason.']
         report={'generated':NOW,'policy_version':tp.policy.VERSION,'cards':[held],'top20':[],'coverage':{'analysed':1,'requested':1}}
         plan=tp.build(s,report,p,NOW)
-        current=daily.build(s,report,plan,{},NOW)['holding_assessments'][0]
+        current=daily.build(s,report,plan,{},None,NOW)['holding_assessments'][0]
         self.assertEqual(current['status'],'current')
         self.assertEqual(current['action'],'Hold / monitor')
         self.assertEqual(current['reasons'],['Existing technical screen reason.'])
         stale_report={**report,'generated':NOW-2*86400}
         stale_plan=tp.build(s,stale_report,p,NOW)
-        stale=daily.build(s,stale_report,stale_plan,{},NOW)['holding_assessments'][0]
+        stale=daily.build(s,stale_report,stale_plan,{},None,NOW)['holding_assessments'][0]
         self.assertEqual(stale['status'],'stale')
         self.assertEqual(stale['action'],'Hold / monitor')
     def test_same_session_refresh_is_not_confirmation(self):
