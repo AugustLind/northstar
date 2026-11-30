@@ -825,8 +825,11 @@ def email_plan():
         risk_text='Cash only; no invested portfolio risk is currently calculated.'
     else:
         risk_text='Historical risk unavailable'+(': '+', '.join(risk.get('missing',[])[:3]) if risk.get('missing') else '.')
+    risk_metrics={key:round(risk[key],1) for key in ('volatility_pct','var95_pct')
+                  if isinstance(risk.get(key),(int,float)) and not isinstance(risk.get(key),bool)
+                  and math.isfinite(risk[key])}
     summary={'last_close_date':last_close_date,'holdings_attention':holdings_attention[:5],
-             'candidates':candidates,'risk':risk_text,
+             'candidates':candidates,'risk':risk_text,'risk_metrics':risk_metrics,
              'data_status':('Stale or missing: '+ '; '.join(stale[:6])+'.' if stale else
                             'No stale or missing tracked quote data.')}
     return {**(report or {}),'review_alerts':alerts,'long_term_symbols':long_term_symbols,

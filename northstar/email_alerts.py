@@ -1,5 +1,6 @@
 """Private SMTP delivery of confirmed share-plan changes, with a persistent outbox."""
 import hashlib
+import html
 import json
 import logging
 import math
@@ -253,11 +254,12 @@ def message(config, events, dashboard_url=None, portfolio_url=None):
             lines.extend(['', 'No new holding or candidate changes were detected.'])
         lines.extend(['', 'Data freshness: '+str(summary.get('data_status') or 'Freshness could not be confirmed.')])
         if dashboard_url:
-            lines.extend(['', 'Recommendations: '+dashboard_url])
+            lines.extend(['', 'Review priorities and candidates: '+dashboard_url])
         if portfolio_url:
-            lines.append('Portfolio: '+portfolio_url)
+            lines.append('Portfolio value and performance: '+portfolio_url)
         lines.extend(['', 'This summary is for review only. Prices are closing references and may be stale; verify a fresh quote and the current plan before any order.'])
         msg.set_content('\n'.join(lines))
+        msg.add_alternative(weekly_html(summary, weekly_payload, dashboard_url, portfolio_url), subtype='html')
         return msg
     opening=('Northstar email delivery is working.' if test else
              'Your share-count plan has changed and new review alerts are available.' if has_reviews and has_plan_changes else
@@ -300,6 +302,56 @@ def message(config, events, dashboard_url=None, portfolio_url=None):
                  'Pause email alerts in the Daily overview.')
     msg.set_content('\n'.join(lines))
     return msg
+
+
+def weekly_html(summary, payload, dashboard_url=None, portfolio_url=None):
+    """Render the weekly review as a compact, email-safe portfolio snapshot."""
+    esc = lambda value: html.escape(str(value), quote=True)
+    attention = (summary.get('holdings_attention') or [])[:5]
+    candidates = (summary.get('candidates') or [])[:5]
+    metrics = summary.get('risk_metrics') or {}
+
+    def metric(label, value):
+        return ('<td style="width:50%;padding:12px;background:#f2f5f4;border-radius:8px;vertical-align:top">'
+                '<div style="font-size:11px;letter-spacing:.08em;color:#52615e">'+esc(label).upper()+'</div>'
+                '<div style="font-size:24px;line-height:1.25;font-weight:700;color:#172724;margin-top:5px">'+esc(value)+'</div></td>')
+
+    def items(title, values, empty):
+        body = ''.join('<tr><td style="padding:10px 0;border-bottom:1px solid #e7ecea;font-size:14px;line-height:1.5;color:#263532">'+esc(value)+'</td></tr>' for value in values)
+        if not body:
+            body = '<tr><td style="padding:10px 0;color:#66736f;font-size:14px">'+esc(empty)+'</td></tr>'
+        return ('<h2 style="font-size:14px;letter-spacing:.08em;color:#52615e;margin:26px 0 6px">'+esc(title).upper()+
+                '</h2><table role="presentation" width="100%" cellspacing="0">'+body+'</table>')
+
+    vol = str(metrics['volatility_pct'])+'%' if 'volatility_pct' in metrics else 'Unavailable'
+    var = str(metrics['var95_pct'])+'%' if 'var95_pct' in metrics else 'Unavailable'
+    slot = esc(payload['slot'])
+    title = ('Late weekly catch-up' if payload.get('late') else 'Weekly portfolio review')
+    close_date = esc(summary.get('last_close_date') or 'Unavailable')
+    risk = esc(summary.get('risk') or 'Risk data unavailable.')
+    status = esc(summary.get('data_status') or 'Freshness could not be confirmed.')
+    links = ''
+    if dashboard_url:
+        links += '<a href="'+esc(dashboard_url)+'" style="display:inline-block;padding:12px 16px;background:#164f43;color:#fff;text-decoration:none;border-radius:6px;font-weight:700">Open Northstar review</a>'
+    if portfolio_url:
+        links += '<a href="'+esc(portfolio_url)+'" style="display:inline-block;padding:12px 16px;margin-left:8px;background:#e8efec;color:#164f43;text-decoration:none;border-radius:6px;font-weight:700">Portfolio</a>'
+    return ('<!doctype html><html><body style="margin:0;background:#edf1ef;font-family:Arial,Helvetica,sans-serif;color:#172724">'
+            '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#edf1ef"><tr><td align="center" style="padding:24px 12px">'
+            '<table role="presentation" width="600" cellspacing="0" cellpadding="0" style="max-width:600px;width:100%;background:#fff;border-radius:12px;overflow:hidden"><tr><td style="padding:28px 30px 24px">'
+            '<div style="font-size:12px;letter-spacing:.12em;font-weight:700;color:#367565">NORTHSTAR&nbsp;&nbsp; / &nbsp;&nbsp;WEEKLY</div>'
+            '<h1 style="font-size:25px;margin:12px 0 4px;color:#172724">'+title+'</h1>'
+            '<div style="font-size:13px;color:#66736f">Sunday '+slot+' · Europe/Oslo</div>'
+            '<p style="font-size:14px;color:#52615e;line-height:1.5;margin:18px 0 16px">Your portfolio at a glance, with the holdings and research that may need a closer look.</p>'
+            '<table role="presentation" width="100%" cellspacing="6" cellpadding="0"><tr>'+metric('Annualized volatility',vol)+metric('Daily 95% VaR',var)+'</tr><tr>'+metric('Holdings to review',len(attention))+metric('Research candidates',len(candidates))+'</tr></table>'
+            '<div style="margin:18px 0;padding:14px 16px;background:#f8faf9;border-left:3px solid #367565;font-size:14px;line-height:1.5"><strong>Risk context</strong><br>'+risk+'</div>'
+            '<div style="font-size:12px;color:#66736f">Latest completed close: <strong>'+close_date+'</strong></div>'+
+            items('Holdings to review',attention,'No holdings currently need attention.')+
+            items('Research candidates',candidates,'No current candidates are ready for review.')+
+            '<h2 style="font-size:14px;letter-spacing:.08em;color:#52615e;margin:26px 0 8px">DATA STATUS</h2>'
+            '<p style="font-size:13px;line-height:1.5;color:#52615e;margin:0">'+status+'</p>'
+            '<div style="margin-top:24px">'+links+'</div>'
+            '<p style="font-size:12px;line-height:1.5;color:#66736f;border-top:1px solid #e7ecea;padding-top:16px;margin-top:24px">For research and review only. Closing prices may be stale. Check current quotes, portfolio limits and the latest plan before placing an order.</p>'
+            '</td></tr></table></td></tr></table></body></html>')
 
 
 def deliver(config, msg):
